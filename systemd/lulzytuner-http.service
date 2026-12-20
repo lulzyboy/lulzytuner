@@ -1,0 +1,23 @@
+[Unit]
+Description=lulzytuner: the channels over HTTP (/tv/<name>.ts, /playlist.m3u, /guide.xml)
+After=network-online.target lulzytuner.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/lulzytuner/bin/serve.py
+Restart=always
+RestartSec=3
+# it only reads: keep it that way
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

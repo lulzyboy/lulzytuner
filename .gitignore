@@ -1,0 +1,7 @@
+# downloaded by install.sh
+debs/
+__pycache__/
+*.pyc
+# never commit a real config
+/tuners.json
+*.cw

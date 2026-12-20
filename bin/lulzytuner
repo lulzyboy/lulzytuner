@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# lulzytuner: small helper for the things you do on the server itself.
+set -euo pipefail
+B="$(dirname "$(readlink -f "$0")")"
+case "${1:-help}" in
+  password) exec python3 "$B/web.py" --set-password "${@:2}" ;;
+  status)
+    systemctl --no-pager --lines=0 status lulzytuner lulzytuner-http lulzytuner-web || true
+    python3 - <<'PY'
+import json, time
+try:
+    st = json.load(open("/run/lulzytuner/tuners_status.json"))
+except (OSError, ValueError):
+    raise SystemExit("\nno status yet (is lulzytuner running?)")
+print(f"\nupdated {int(time.time() - st.get('updated', 0))} s ago")
+for tid, t in sorted(st.get("tuners", {}).items()):
+    on = [sid for sid, s in t.get("services", {}).items() if s.get("running")]
+    print(f"  {tid:24} {'tuned' if t.get('running') else 'idle ':5}  {len(on)}/{len(t.get('services', {}))} channels running")
+for lid, rows in sorted(st.get("lineups", {}).items()):
+    print(f"  lineup {lid:17} {sum(r['playable'] for r in rows)} channels, {sum(bool(r.get('running')) for r in rows)} watched now")
+PY
+    ;;
+  logs) exec journalctl -u lulzytuner -u lulzytuner-http -u lulzytuner-web -n 100 -f ;;
+  scan|check|capture-guide) exec python3 "$B/tuners.py" "$@" ;;
+  *) cat <<'TXT'
+lulzytuner password          set the settings page's password
+lulzytuner status            what's running
+lulzytuner logs              follow the logs
+lulzytuner scan <tuner>      list the channels on a tuner's multiplex
+lulzytuner check             check tuners.json
+lulzytuner capture-guide <tuner>   save a sample of a tuner's guide data (to send in)
+TXT
+  ;;
+esac

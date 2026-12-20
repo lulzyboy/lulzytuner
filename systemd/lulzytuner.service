@@ -1,0 +1,19 @@
+[Unit]
+Description=lulzytuner: tuners (SAT>IP / HDHomeRun) to channels
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/lulzytuner/bin/tuners.py run
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=15
+RuntimeDirectory=lulzytuner
+RuntimeDirectoryPreserve=yes
+StateDirectory=lulzytuner
+
+[Install]
+WantedBy=multi-user.target

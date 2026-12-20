@@ -1,0 +1,25 @@
+# Changelog
+
+## 1.0.0
+
+First release on its own. It was Lulzycast's tuner part (Lulzycast 1.1); everything from
+there carries on, plus what was being made for Lulzycast 1.2:
+
+- **Its own HTTP streams**: `/tv/<name>.ts` per channel, `/playlist.m3u` and `/guide.xml`
+  (XMLTV, channel ids = stream names), port 8091, local network only unless you open it
+  up. No nginx needed.
+- **Its own settings page** (port 8090), same login and security as Lulzycast's.
+- MediaMTX is optional now ("output": "" = HTTP only).
+- **Only when watched** per tuner: tunes while one of its channels is watched, frees the
+  tuner a minute after. "also send to MediaMTX all the time" per channel.
+- **Duplicate operator guide**: copies Sky UK's (bouquet and region off the satellite's
+  own tables) or Freeview's whole channel list with their numbers, order and guide, and
+  follows its changes. Every channel tunes on demand. Free-to-air and BISS by default;
+  optionally everything, with another source per scrambled channel. Freeview untested.
+- **TV guide off the air**: standard DVB EIT (incl. Freeview HD/Freesat compressed text,
+  as UTF-8), Sky UK's OpenTV 7-day guide, Freesat's 7-day guide; guide tuners that borrow
+  a free tuner for under a minute an hour. Checked against real 28.2°E broadcasts.
+- **BISS-1** descrambling for feeds you've got a key for.
+- **Older HDHomeRuns** (HDHR3 and so on) via `hdhomerun_config`.
+- install.sh takes your tuners from Lulzycast 1.1 the first time and switches off its old
+  tuner service.
