@@ -88,7 +88,51 @@ function pageTuners() {
   api("GET", "/api/tuners").then((r) => {
     const cfg = JSON.parse(JSON.stringify(r.config));
     cfg.tuners = cfg.tuners || {};
-    const st = (r.status && r.status.tuners) || {};
+    let ST = r.status || {};                       // refreshed every few seconds
+    const st = new Proxy({}, { get: (_, k) => (ST.tuners || {})[k] });
+    // live badges: re-evaluated on every status refresh, without redrawing the inputs
+    let drawOverall = () => {};
+    let lives = [];
+    const live = (fn) => { const el = h("span"); const upd = () => { const [text, cls, title] = fn() || ["", ""];
+      el.className = text ? "badge " + (cls || "") : ""; el.textContent = text; if (title) el.title = title; else el.removeAttribute("title"); };
+      upd(); lives.push(upd); return el; };
+    const ago = (t) => { const s = Math.max(0, Math.round(Date.now() / 1000 - t)); return s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`; };
+    const svcState = (tid, sid) => {
+      const t = cfg.tuners[tid], e = (t.services || {})[sid];
+      if (!e || e.enabled === false) return null;
+      if (ST.stale) return ["not running", "bad", "the tuner service isn't running: sudo lulzytuner logs"];
+      const run = (((ST.tuners || {})[tid] || {}).services || {})[sid];
+      if (!run) return ["not saved yet", "warn"];
+      if (run.running) return [run.watched ? "sending · watched" : "sending", "ok", run.since ? `for ${ago(run.since)}` + (run.restarts ? `, restarted ${run.restarts}×` : "") : ""];
+      if (t.enabled === false) return ["tuner off", ""];
+      if (t.on_demand) return ["waiting for a viewer", ""];
+      return run.restarts ? [`stopped, retrying (${run.restarts}×)`, "bad", "sudo lulzytuner logs"] : ["starting…", "warn"];
+    };
+    const tunerState = (tid) => {
+      const t = cfg.tuners[tid], ts = (ST.tuners || {})[tid];
+      if (ST.stale) return ["service not running", "bad", "sudo lulzytuner logs"];
+      if (!ts) return ["not saved yet", "warn"];
+      if (ts.running) return ["tuned", "ok", ts.since ? `for ${ago(ts.since)}` + (ts.restarts ? `, restarted ${ts.restarts}×` : "") : ""];
+      if (t.enabled === false) return ["off", ""];
+      const ticked = Object.values(t.services || {}).some((x) => x.enabled !== false);
+      if (!ticked) return [(ts.epg || {}).borrowed ? "guide only" : "idle (no channels ticked)", ""];
+      if (t.on_demand) return ["idle, waiting for a viewer", ""];
+      return ts.restarts ? [`can't tune, retrying (${ts.restarts}×)`, "bad", "check the box and the tuning; sudo lulzytuner logs"] : ["tuning…", "warn"];
+    };
+    const overall = () => {
+      if (ST.stale || !ST.updated) return ["The tuner service isn't running. On the server: sudo lulzytuner logs", "bad"];
+      const ts = Object.values(ST.tuners || {});
+      const svcs = ts.flatMap((t) => Object.values(t.services || {}));
+      const lrows = Object.values(ST.lineups || {}).flat();
+      const watched = svcs.filter((x) => x.watched).length + lrows.filter((x) => x.watched).length;
+      return [`Running · ${ts.filter((t) => t.running).length} of ${ts.length} tuners tuned · ${svcs.filter((x) => x.running).length + lrows.filter((x) => x.running).length} channels sending` +
+        (watched ? ` · ${watched} being watched` : "") + ` · updated ${ago(ST.updated)} ago`, "ok"];
+    };
+    clearInterval(timer);
+    timer = setInterval(async () => {
+      if (document.hidden) return;
+      try { ST = await api("GET", "/api/status"); lives.forEach((f) => f()); } catch { /* shown by api() */ }
+    }, 4000);
     const scans = {};
     const msg = h("div");
     const say = (t, bad) => msg.replaceChildren(h("div", { class: "msg " + (bad ? "bad" : "ok") }, t));
@@ -142,7 +186,6 @@ function pageTuners() {
         const k = String(s.sid); const e = rows.get(k) || { sid: k }; e.scan = s; rows.set(k, e);
       }
       if (!rows.size) return h("p", { class: "muted" }, "No channels yet. Press Scan to see what's on this multiplex.");
-      const sst = (st[tid] && st[tid].services) || {};
       const gs = (st[tid] && st[tid].epg) || {};
       const body = [...rows.values()].sort((a, b) => a.sid - b.sid).map((e) => {
         const s = e.scan || {};
@@ -153,7 +196,6 @@ function pageTuners() {
           if (!e.cfg) { e.cfg = t.services[e.sid] = { name: name.value.trim() || s.suggested_name || ("service_" + e.sid), enabled: true }; }
           if (s.name && !e.cfg.title) e.cfg.title = s.name;
           e.cfg.enabled = ev.target.checked; touch(); } });
-        const run = sst[e.sid];
         // BISS-1: one fixed key per channel, for feeds that give you one
         const biss = (s.scrambled || (e.cfg && e.cfg.biss)) ? h("input", { type: "text", value: (e.cfg && e.cfg.biss) || "", placeholder: "BISS key (12 or 16 hex)",
           spellcheck: "false", autocomplete: "off", style: "width:12em;display:block;margin-top:4px", class: "mono",
@@ -166,7 +208,7 @@ function pageTuners() {
           h("td", {}, cb), h("td", { class: "mono" }, e.sid), h("td", {}, s.name || "", s.scrambled ? h("span", { class: "badge bad", title: "encrypted: plays only if it's BISS and you have the key" }, " scrambled") : null, biss),
           h("td", {}, (s.video || []).join("/")), h("td", {}, audio),
           h("td", {}, name),
-          h("td", {}, run ? h("span", { class: "badge " + (run.running ? "ok" : "bad") }, run.running ? "sending" : "stopped") : ""),
+          h("td", {}, live(() => svcState(tid, e.sid))),
           h("td", { class: "muted", style: "font-size:12px" }, on && e.cfg && e.cfg.name ? [
             h("div", {}, "Watch: ", link(tv(e.cfg.name))),
             t.on_demand && pushing() ? h("label", { class: "chk" }, h("input", { type: "checkbox", checked: !!e.cfg.mediamtx,
@@ -196,8 +238,7 @@ function pageTuners() {
       } }, "Scan");
       const sc = scans[tid];
       return h("div", { class: "card" },
-        h("h3", {}, tid, " ", ts ? h("span", { class: "badge " + (ts.running ? "ok" : "") }, ts.running ? "tuned" : "idle") : null,
-          ts && ts.restarts ? h("span", { class: "muted" }, ` ${ts.restarts} restarts`) : null),
+        h("h3", {}, tid, " ", live(() => tunerState(tid))),
         h("div", { class: "grid" },
           lab("Type", sel(t, "type", [["satip", "SAT>IP box"], ["hdhomerun", "HDHomeRun"], ["hdhomerun_legacy", "HDHomeRun (older, e.g. HDHR3)"], ["url", "Other (URL)"]], "satip")),
           ...tuningFields(t),
@@ -233,7 +274,7 @@ function pageTuners() {
 
     // ---------------- operator lineups ("duplicate operator guide")
     cfg.lineups = cfg.lineups || {};
-    const lst = (r.status && r.status.lineups) || {};
+    const lst = new Proxy({}, { get: (_, k) => (ST.lineups || {})[k] });
     const sis = (r.status && r.status.si) || {};
     const lineupBox = h("div");
     const lineupFilter = {};
@@ -267,7 +308,10 @@ function pageTuners() {
           const c = ln.channels[x.sid] || {};
           const state = !x.playable ? h("span", { class: "badge bad", title: x.how === "clash" ? "another channel already has this stream name" : "" },
             x.how === "clash" ? "name clash" : x.how === "untunable" ? "can't tune" : "scrambled")
-            : x.watched || x.running ? h("span", { class: "badge ok" }, "watched") : x.scrambled ? h("span", { class: "badge" }, x.how === "source" ? "other source" : "BISS") : null;
+            : live(() => { const y = (lst[lid] || []).find((z) => z.name === x.name) || x;
+                if (ST.stale) return ["not running", "bad"];
+                if (y.running) return [y.watched ? "sending · watched" : "sending", "ok"];
+                return x.scrambled ? [x.how === "source" ? "other source" : "BISS", ""] : null; });
           const biss = x.scrambled ? h("input", { type: "text", class: "mono", value: c.biss || "", placeholder: "BISS key", style: "width:10em", spellcheck: "false", autocomplete: "off",
             oninput: (e) => { const v = e.target.value.trim(); if (v) chan(x.sid).biss = v; else { delete chan(x.sid).biss; tidy(x.sid); } touch(); } }) : null;
           const src = h("input", { type: "text", value: c.source || "", placeholder: x.scrambled ? "or a link: https://…, srt://…" : "other source (optional)", style: "width:16em",
@@ -322,7 +366,7 @@ function pageTuners() {
           } }, "Add a lineup"))));
     }
 
-    function draw() { list.replaceChildren(...Object.keys(cfg.tuners).sort().map(tunerCard)); drawLineups(); }
+    function draw() { lives = [() => drawOverall()]; list.replaceChildren(...Object.keys(cfg.tuners).sort().map(tunerCard)); drawLineups(); }
 
     const newId = h("input", { type: "text", placeholder: "e.g. astra_11494h", style: "width:14em" });
     const outIn = h("input", { type: "text", value: cfg.output || "", placeholder: r.output_default, style: "width:100%", disabled: !pushing(),
@@ -334,7 +378,11 @@ function pageTuners() {
     allowIn.value = (cfg.http.allow || []).join("\n");
     const everyone = h("button", { class: "b sm", onclick: () => { cfg.http.allow = ["0.0.0.0/0", "::/0"]; allowIn.value = cfg.http.allow.join("\n"); touch(); } }, "anyone (internet too)");
     draw();
+    const overallEl = h("div");
+    drawOverall = () => { const [text, cls] = overall(); overallEl.replaceChildren(h("div", { class: "msg " + cls }, text)); };
+    drawOverall();
     box.replaceChildren(
+      overallEl,
       h("div", { class: "card" }, h("h3", {}, "Watching"),
         h("p", {}, "Every ticked channel: ", link(`${r.http_base}/playlist.m3u`), h("br"), "TV guide: ", link(`${r.http_base}/guide.xml`)),
         h("p", { class: "muted" }, "Put those two in VLC, Kodi, TiviMate, Jellyfin, Plex and so on. In Lulzycast, a channel's source can be its link " +
