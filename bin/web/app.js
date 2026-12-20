@@ -131,7 +131,10 @@ function pageTuners() {
     clearInterval(timer);
     timer = setInterval(async () => {
       if (document.hidden) return;
-      try { ST = await api("GET", "/api/status"); lives.forEach((f) => f()); } catch { /* shown by api() */ }
+      try {
+        ST = await api("GET", "/api/status"); lives.forEach((f) => f());
+        if (siSig() !== siSeen) { siSeen = siSig(); drawLineups(); }
+      } catch { /* shown by api() */ }
     }, 4000);
     const scans = {};
     const msg = h("div");
@@ -275,7 +278,10 @@ function pageTuners() {
     // ---------------- operator lineups ("duplicate operator guide")
     cfg.lineups = cfg.lineups || {};
     const lst = new Proxy({}, { get: (_, k) => (ST.lineups || {})[k] });
-    const sis = (r.status && r.status.si) || {};
+    const sis = new Proxy({}, { get: (_, k) => (ST.si || {})[k] });
+    // the bouquets/regions arrive with the guide tuner's first read: redraw the lineups then
+    const siSig = () => JSON.stringify(Object.entries(ST.si || {}).map(([k, v]) => [k, (v.bouquets || []).length, v.services]));
+    let siSeen = siSig();
     const lineupBox = h("div");
     const lineupFilter = {};
 

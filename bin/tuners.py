@@ -1050,6 +1050,11 @@ def run_service():
                 continue                          # their guide is the lineup's
             users = {u: ut for u, ut in tuners.items()
                      if ut.get("epg_from") == tid and ut.get("enabled", True) and svcs_of(ut) and (up[u] or ut.get("on_demand"))}
+            for lid, ln in eff.get("lineups", {}).items():
+                # a lineup's guide tuner reads even before the lineup has channels: its first
+                # read is where the bouquets and regions to pick from come from
+                if ln.get("from") == tid and ln.get("enabled", True) and not any(u.get("lineup") == lid for u in users.values()):
+                    users[f"lineup:{lid}"] = {"lineup": lid, "services": {}}
             guides.setdefault(tid, Guide(tid)).tick(now, t, up[tid], users, eff)
         st = {"updated": int(now), "tuners": {}, "lineups": {}, "si": {}}
         idle = {"running": False, "since": None, "restarts": 0}
