@@ -69,7 +69,7 @@ say "Installing to $PREFIX"
 B="$PREFIX/bin"; U=/etc/systemd/system
 fp() { (cat "$@" 2>/dev/null || true) | sha256sum; }
 fingerprints() {
-  echo "engine=$(fp "$B/tuners.py" "$B/dvb_epg.py" "$B/hdhr_legacy.py" "$U/lulzytuner.service")"
+  echo "engine=$(fp "$B/tuners.py" "$B/dvb_epg.py" "$B/hdhr_legacy.py" "$B/dab.py" "$U/lulzytuner.service")"
   echo "http=$(fp "$B/serve.py" "$B/tuners.py" "$B/dvb_epg.py" "$U/lulzytuner-http.service")"
   echo "web=$(fp "$B/web.py" "$B/tuners.py" "$B/dvb_epg.py" "$B/web/index.html" "$B/web/app.js" "$B/web/app.css" "$PREFIX/VERSION" "$U/lulzytuner-web.service")"
 }
@@ -78,7 +78,7 @@ while IFS='=' read -r k v; do before[$k]="$v"; done < <(fingerprints)
 install -d -m 755 "$B" "$B/web" /var/lib/lulzytuner
 install -d -m 700 "$ETC"
 install -m 755 "$SRC"/bin/tuners.py "$SRC"/bin/dvb_epg.py "$SRC"/bin/hdhr_legacy.py "$SRC"/bin/serve.py "$SRC"/bin/web.py \
-               "$SRC"/bin/lulzytuner "$B/"
+               "$SRC"/bin/dab.py "$SRC"/bin/lulzytuner "$B/"
 install -m 644 "$SRC"/bin/web/index.html "$SRC"/bin/web/app.js "$SRC"/bin/web/app.css "$B/web/"
 install -m 644 "$SRC/README.md" "$SRC/VERSION" "$SRC/LICENSE" "$PREFIX/"
 ln -sf "$B/lulzytuner" /usr/local/bin/lulzytuner
@@ -91,6 +91,29 @@ if ! grep -qs "$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); imp
     echo "TV guide decoding tables: downloaded"
   else
     echo "TV guide decoding tables: download failed (Freeview HD / Freesat / Sky guides need them; re-run install.sh later)"
+  fi
+fi
+
+# DAB radio off satellite DAB feeds: dablin (Debian) + ts2na/na2ni from eti-tools
+# (MPL-2.0), built from one pinned version. Optional: if it fails, only DAB is missing.
+ETI_COMMIT=a5aafd292478f7eb8a54185b55057b442fb54556
+LIBEXEC="$PREFIX/libexec"
+command -v dablin >/dev/null || apt_install dablin >/dev/null 2>&1 || echo "dablin isn't available here (only needed for DAB radio)"
+if ! grep -qs "$ETI_COMMIT" "$LIBEXEC/ETI-TOOLS.txt" || [[ ! -x "$LIBEXEC/ts2na" || ! -x "$LIBEXEC/na2ni" ]]; then
+  if (command -v gcc >/dev/null && command -v make >/dev/null) || apt_install gcc make libc6-dev >/dev/null 2>&1; then
+    tmp="$(mktemp -d)"
+    if curl -fsSL "https://github.com/piratfm/eti-tools/archive/$ETI_COMMIT.tar.gz" | tar -xz -C "$tmp" --strip-components=1 \
+       && make -s -C "$tmp" ts2na na2ni >/dev/null 2>&1; then
+      install -d -m 755 "$LIBEXEC"
+      install -m 755 "$tmp/ts2na" "$tmp/na2ni" "$LIBEXEC/"
+      printf 'ts2na and na2ni from eti-tools (MPL-2.0), https://github.com/piratfm/eti-tools\ncommit %s\n' "$ETI_COMMIT" > "$LIBEXEC/ETI-TOOLS.txt"
+      echo "DAB tools (eti-tools ts2na/na2ni): built"
+    else
+      echo "DAB tools: couldn't download or build eti-tools (only needed for DAB radio; re-run install.sh later)"
+    fi
+    rm -rf "$tmp"
+  else
+    echo "DAB tools: no compiler available (only needed for DAB radio)"
   fi
 fi
 

@@ -19,6 +19,8 @@ keeps up with their changes by itself.
   Sky UK's 7-day guide and Freesat's
 - **BISS**: feeds scrambled with a BISS key you've been given come out unscrambled
 - older **HDHomeRuns** (HDHR3 and so on) work too
+- **DAB radio** off satellite: the DAB multiplexes broadcasters send to their transmitters
+  (BBC National DAB, Digital One, Sound Digital... on 28.2°E) become radio channels
 - all set up in a web page. no config files to edit
 
 it was part of [Lulzycast](https://github.com/lulzyboy/lulzycast) up to 1.1. it got big
@@ -141,6 +143,33 @@ if the picture's still garbage, the key's wrong (or it's changed: feeds often ge
 key per event). this is BISS-1 (one fixed key). BISS-E and pay TV cards aren't supported.
 the keys are kept in tuners.json (only root can read it) and never put on a command line.
 
+## DAB radio (off satellite)
+
+broadcasters send their whole DAB multiplexes to the transmitters over satellite. on 28.2°E
+they're on **11426H** (DVB-S, 27500, 2/3, the same transponder as Freesat's guide): BBC
+National DAB, Digital One (D1 DAB), Sound Digital (SDL National) and D1 Scotland.
+lulzytuner can take those apart into their stations:
+
+1. add a tuner on **11426H** and **Scan**. the DAB multiplexes show up as **DAB feed**
+   (BBC NDRA, D1 DAB, SDL nATL, D1 Scotland), each with a **DAB radio** box under the list
+2. **List stations** in the box: after about 10 seconds you get its stations, with
+   DAB or DAB+ and the bitrate
+3. tick the ones you want, **Save**
+
+each station becomes a radio channel like any other: in `/playlist.m3u` (as radio), its
+own HTTP link, MediaMTX if you use it, **Only when watched** works too. the audio is
+passed through untouched (MP2 for DAB, HE-AAC for DAB+), so it's exactly what the
+transmitters get, and it costs next to no CPU. all the stations on that transponder
+share the one tuner.
+
+(**talkSPORT Dist** on the same transponder isn't a DAB multiplex, it's plain AAC audio:
+tick it like a normal channel.)
+
+it uses [dablin](https://github.com/Opendigitalradio/dablin) and two small tools from
+[eti-tools](https://github.com/piratfm/eti-tools), which install.sh sets up. dablin comes
+from Debian and pulls in some desktop libraries for its player window; nothing runs a
+desktop.
+
 ## the TV guide
 
 the channels on a multiplex come with their own TV guide, read while the tuner's on (every
@@ -242,6 +271,12 @@ three services, all restarted by systemd if they fall over:
 | `lulzytuner-http` | `bin/serve.py`: `/tv/<name>.ts`, `/playlist.m3u`, `/guide.xml` (port 8091) |
 | `lulzytuner-web` | `bin/web.py`: the settings page (port 8090) |
 
+`bin/dab.py` runs each DAB station: the tuner's multicast → `tsp` (just the feed's PID) →
+`ts2na -s 12` (ETI-NA out of the packets) → `na2ni` (ETI-NI) → `dablin -u -s <station>`
+(its audio untouched) → `ffmpeg -c copy` into an MPEG-TS radio service. `tuners.py
+dab-list <tuner> --pid <pid>` lists a feed's stations (it tries offsets 12 and 0). a scan
+spots a feed as a ~2 Mb/s "audio" stream with no PES in it.
+
 | where | what |
 |---|---|
 | `/etc/lulzytuner/tuners.json` | everything you set in the page (mode 600) |
@@ -249,6 +284,7 @@ three services, all restarted by systemd if they fall over:
 | `/var/lib/lulzytuner/` | guide data (`tuner_epg/`), each tuner's XMLTV (`guides/`), `guide.xml`, `channels.json`, `lineup_state.json` |
 | `/run/lulzytuner/` | `tuners_status.json`, BISS key files (`biss/`, 0600) |
 | `/opt/lulzytuner/share/epg/` | the guide decoding tables (from tvheadend) |
+| `/opt/lulzytuner/libexec/` | `ts2na`, `na2ni` (from eti-tools, built by install.sh) |
 
 how it fits together:
 
@@ -339,4 +375,6 @@ MIT, see [LICENSE](LICENSE).
 the tables for squashed guide text (Freeview HD, Freesat and Sky) are from
 [tvheadend](https://github.com/tvheadend/tvheadend), GPL-3.0. they're data files that
 install.sh downloads onto your server, not part of this repo. TSDuck (BSD-2-Clause) and
-ffmpeg are installed from their own packages.
+ffmpeg are installed from their own packages, dablin (GPL-3.0) from Debian, and `ts2na`/`na2ni`
+are built by install.sh from [eti-tools](https://github.com/piratfm/eti-tools) (MPL-2.0,
+pinned version), also not part of this repo.

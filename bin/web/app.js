@@ -208,7 +208,8 @@ function pageTuners() {
         const audio = s.audio ? s.audio.join(", ") : "";
         const a0 = (s.audio && s.audio[0] || "").split(" ")[0];
         return h("tr", {},
-          h("td", {}, cb), h("td", { class: "mono" }, e.sid), h("td", {}, s.name || "", s.scrambled ? h("span", { class: "badge bad", title: "encrypted: plays only if it's BISS and you have the key" }, " scrambled") : null, biss),
+          h("td", {}, s.dab_pid ? "" : cb), h("td", { class: "mono" }, e.sid), h("td", {}, s.name || "", s.scrambled ? h("span", { class: "badge bad", title: "encrypted: plays only if it's BISS and you have the key" }, " scrambled") : null, biss,
+            s.dab_pid ? [" ", h("span", { class: "badge", title: "a whole DAB radio multiplex sent to transmitters: its stations are listed below" }, "DAB feed")] : null),
           h("td", {}, (s.video || []).join("/")), h("td", {}, audio),
           h("td", {}, name),
           h("td", {}, live(() => svcState(tid, e.sid))),
@@ -224,6 +225,62 @@ function pageTuners() {
       });
       return h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "On"), h("th", {}, "ID"), h("th", {}, "Channel"), h("th", {}, "Video"), h("th", {}, "Audio"),
         h("th", {}, "Stream name"), h("th", {}, ""), h("th", {}, "Use as a channel's source"))), h("tbody", {}, ...body));
+    }
+
+    // ---------------- DAB radio off satellite DAB feeds (ETI inside the multiplex)
+    const dabLists = {};      // "<tid>:<pid>" -> {ensemble, offset, stations} from "List stations"
+    const radioName = (label) => label.toLowerCase().replace(/([a-z])(\d)/g, "$1_$2").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40) || "station";
+    function dabSection(tid, t) {
+      const sc = scans[tid];
+      const pids = new Map();
+      for (const s of (sc && sc.services) || []) if (s.dab_pid) pids.set(String(s.dab_pid), s.name);
+      for (const pid of Object.keys(t.dab || {})) if (!pids.has(pid)) pids.set(pid, (t.dab[pid].title || ""));
+      if (!pids.size) return null;
+      return [...pids.entries()].sort((a, b) => a[0] - b[0]).map(([pid, feedName]) => {
+        const key = `${tid}:${pid}`, got = dabLists[key], ens = (t.dab || {})[pid];
+        const out = h("span", { class: "muted" });
+        const btn = h("button", { class: "b", onclick: async () => {
+          btn.disabled = true; out.textContent = "listening to the multiplex, about 10 seconds…";
+          try {
+            const unsaved = JSON.stringify(cfg.tuners[tid]) !== JSON.stringify((JSON.parse(saved).tuners || {})[tid]);
+            const res = await api("POST", "/api/tuners/dab-list", { pid: Number(pid), ...(unsaved ? { spec: { ...t, services: {}, dab: {} } } : { tuner: tid }) });
+            if (!res.ok) { out.textContent = res.error || "couldn't read it"; return; }
+            dabLists[key] = res; draw();
+          } catch (e) { out.textContent = e.message; } finally { btn.disabled = false; }
+        } }, got ? "List again" : "List stations");
+        const rows = new Map();
+        for (const [sid, x] of Object.entries((ens && ens.stations) || {})) rows.set(sid, { sid, cfg: x, label: x.title, codec: x.codec });
+        for (const x of (got && got.stations) || []) { const r = rows.get(x.sid) || { sid: x.sid }; Object.assign(r, { label: x.label, codec: x.codec, kbps: x.kbps, genre: x.genre }); rows.set(x.sid, r); }
+        const ensure = () => (t.dab = t.dab || {}, t.dab[pid] = t.dab[pid] || { title: (got && got.ensemble) || feedName, offset: (got && got.offset) ?? 12, stations: {} });
+        const table = rows.size ? h("table", {}, h("thead", {}, h("tr", {}, ...["On", "Station", "", "Stream name", "", "Watch"].map((x) => h("th", {}, x)))),
+          h("tbody", {}, ...[...rows.values()].sort((a, b) => (a.label || "").localeCompare(b.label || "")).map((r) => {
+            const on = !!(r.cfg && r.cfg.enabled !== false);
+            const name = h("input", { type: "text", value: (r.cfg && r.cfg.name) || radioName(r.label || r.sid), style: "width:12em",
+              oninput: (ev) => { if (r.cfg) { r.cfg.name = ev.target.value.trim(); touch(); } } });
+            const cb = h("input", { type: "checkbox", checked: on, onchange: (ev) => {
+              const e2 = ensure();
+              if (!r.cfg) r.cfg = e2.stations[r.sid] = { name: name.value.trim() || radioName(r.label || r.sid), title: r.label || r.sid, codec: r.codec || "mp2" };
+              if (ev.target.checked) delete r.cfg.enabled; else r.cfg.enabled = false;
+              touch(); draw(); } });
+            return h("tr", {}, h("td", {}, cb), h("td", {}, r.label || r.sid, h("div", { class: "muted", style: "font-size:11px" },
+                [r.codec === "aac" ? "DAB+" : "DAB", r.kbps ? `${r.kbps} kb/s` : "", r.genre && r.genre !== "No programme type" ? r.genre : ""].filter(Boolean).join(" · "))),
+              h("td", {}, on ? live(() => { const x = (((ST.tuners || {})[tid] || {}).stations || {})[`${pid}:${r.sid}`];
+                if (ST.stale) return ["not running", "bad"];
+                if (!x) return ["not saved yet", "warn"];
+                if (x.running) return [x.watched ? "sending · watched" : "sending", "ok"];
+                return t.on_demand ? ["waiting for a listener", ""] : x.restarts ? [`stopped, retrying (${x.restarts}×)`, "bad"] : ["starting…", "warn"]; }) : ""),
+              h("td", {}, name),
+              h("td", { style: "font-size:12px" }, on && t.on_demand && pushing() ? h("label", { class: "chk" }, h("input", { type: "checkbox", checked: !!r.cfg.mediamtx,
+                onchange: (ev) => { if (ev.target.checked) r.cfg.mediamtx = true; else delete r.cfg.mediamtx; touch(); } }), "MediaMTX all the time") : ""),
+              h("td", { style: "font-size:12px" }, on ? link(tv(r.cfg.name), "link") : ""));
+          }))) : h("p", { class: "muted" }, "Press List stations to see what's in it.");
+        return h("div", { class: "card", style: "margin-top:10px" },
+          h("h3", {}, "DAB radio: ", (got && got.ensemble) || (ens && ens.title) || feedName, h("span", { class: "muted" }, ` (feed PID ${pid})`)),
+          h("div", { class: "row" }, btn, out),
+          h("p", { class: "muted" }, "A whole DAB multiplex the broadcaster sends to its transmitters. Tick the stations you want: each becomes a radio channel " +
+            "(the audio's passed through untouched: MP2 for DAB, AAC for DAB+), all off this one tuner."),
+          table);
+      });
     }
 
     function tunerCard(tid) {
@@ -260,7 +317,7 @@ function pageTuners() {
         h("div", { class: "row", style: "margin:8px 0" }, scanBtn, scanOut,
           sc ? h("span", { class: "muted" }, ` ${sc.services.length} channels, ${(sc.bitrate / 1e6).toFixed(1)} Mb/s`) : null,
           h("button", { class: "b sm", style: "margin-left:auto", onclick: () => { delete cfg.tuners[tid]; touch(); draw(); } }, "Remove tuner")),
-        svcTable(tid, t));
+        svcTable(tid, t), dabSection(tid, t));
     }
 
     function guideNote(tid, t, ts) {

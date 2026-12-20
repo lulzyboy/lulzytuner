@@ -223,6 +223,28 @@ def check(cfg):
                 if name in names:
                     raise ConfigError(f"{tid}/{sid}: name '{name}' is already used by {names[name]}")
                 names[name] = f"{tid}/{sid}"
+        dab = t.get("dab") or {}
+        if not isinstance(dab, dict):
+            raise ConfigError(f"{tid}: dab must be an object of PID -> ensemble")
+        for pid, ens in dab.items():
+            if not pid.isdigit() or not 32 <= int(pid) <= 8190:
+                raise ConfigError(f"{tid}: DAB feed PID '{pid}' must be a number 32-8190")
+            if ens.get("offset", 12) not in (0, 12):
+                raise ConfigError(f"{tid}/dab {pid}: offset must be 12 or 0")
+            for dsid, st in (ens.get("stations") or {}).items():
+                if not re.fullmatch(r"[0-9a-f]{4,8}", dsid):
+                    raise ConfigError(f"{tid}/dab {pid}: station id '{dsid}' must be hex, e.g. c222")
+                name = st.get("name", "")
+                if not NAME_RE.match(name):
+                    raise ConfigError(f"{tid}/dab {pid}/{dsid}: name '{name}' must be lowercase letters, digits, - and _")
+                if st.get("codec") not in ("mp2", "aac"):
+                    raise ConfigError(f"{tid}/dab {pid}/{dsid}: codec must be mp2 (DAB) or aac (DAB+)")
+                if not isinstance(st.get("mediamtx", False), bool):
+                    raise ConfigError(f"{tid}/dab {pid}/{dsid}: mediamtx must be true or false")
+                if st.get("enabled", True):
+                    if name in names:
+                        raise ConfigError(f"{tid}/dab {pid}/{dsid}: name '{name}' is already used by {names[name]}")
+                    names[name] = f"{tid}/dab {pid}/{dsid}"
     g = groups(cfg)
     if len(set(g.values())) != len(g):
         raise ConfigError("two tuners have the same mcast group")
@@ -234,8 +256,8 @@ def check(cfg):
         for k in ("on_demand",):
             if not isinstance(t.get(k, False), bool):
                 raise ConfigError(f"{tid}: {k} must be true or false")
-        for sid, sg in svc_groups(t).items():
-            t["services"][sid]["mcast"] = sg
+        for key, sg in svc_groups(t).items():
+            chan_of(t, key)["mcast"] = sg
     check_lineups(cfg)
     return cfg
 
@@ -281,16 +303,39 @@ def check_lineups(cfg):
                 raise ConfigError(f"lineup {lid}/{sid}: source must be an http(s)://, srt://, rtmp(s)://, rtsp(s)://, udp:// or rtp:// address")
 
 
+def chans(t):
+    """key -> channel dict of every channel on a tuner: its services ("<sid>") and its
+    DAB stations ("dab:<pid>:<station id>")."""
+    out = dict(t.get("services") or {})
+    for pid, ens in sorted((t.get("dab") or {}).items(), key=lambda x: int(x[0])):
+        for dsid, st in sorted((ens.get("stations") or {}).items()):
+            out[f"dab:{pid}:{dsid}"] = st
+    return out
+
+
+def chan_of(t, key):
+    if key.startswith("dab:"):
+        _, pid, dsid = key.split(":")
+        return t["dab"][pid]["stations"][dsid]
+    return t["services"][key]
+
+
+def stations_of(t):
+    """[(pid, ensemble, station id, station)] of the ticked DAB stations on a tuner."""
+    return [(pid, ens, dsid, st) for pid, ens in sorted((t.get("dab") or {}).items(), key=lambda x: int(x[0]))
+            for dsid, st in sorted((ens.get("stations") or {}).items()) if st.get("enabled", True)]
+
+
 def svc_groups(t):
-    """service id -> loopback multicast group of each channel of an on-demand tuner:
+    """channel key (see chans) -> loopback multicast group of each channel of a tuner:
     239.28.<the tuner's number>.<n>:5000. Set ones are kept (if they still belong to this
-    tuner); the rest get the lowest free n, in service id order."""
-    svcs = t.get("services") or {}
+    tuner); the rest get the lowest free n, services in id order, then DAB stations."""
+    svcs = chans(t)
     base = SVC_BASE + t["mcast"].split(":")[0].rsplit(".", 1)[1] + "."
     out = {sid: s["mcast"] for sid, s in svcs.items()
            if isinstance(s.get("mcast"), str) and re.fullmatch(re.escape(base) + r"\d{1,3}:5000", s["mcast"])}
     used, n = set(out.values()), 1
-    for sid in sorted(svcs, key=int):
+    for sid in sorted(svcs, key=lambda k: (k.startswith("dab:"), int(k) if k.isdigit() else 0, k)):
         if sid in out:
             continue
         while f"{base}{n}:5000" in used:
@@ -401,6 +446,14 @@ def service_cmd(t, sid, name, template, tid=""):
             "-P", "zap", str(sid), "--eit", *biss, *out]
 
 
+def dab_cmd(t, pid, ens, dsid, st):
+    """A DAB station off a satellite DAB feed (bin/dab.py), into its loopback group."""
+    play = [sys.executable, os.path.join(BIN, "dab.py"), "play", t["mcast"], str(pid), dsid, st["codec"],
+            st.get("title") or st["name"], ens.get("title", ""), str(ens.get("offset", 12))]
+    return ["tsp", *LIVE, "--buffer-size-mb", "1", "-I", "fork", shlex.join(play),
+            "-O", "ip", "--packet-burst", "7", "--local-address", "127.0.0.1", "--ttl", "1", st["mcast"]]
+
+
 def push_cmd(group, template, name):
     """A channel's loopback group sent on to "output" (on-demand tuner, "mediamtx": true)."""
     return ["tsp", *LIVE, "--buffer-size-mb", "4", *mcast_in(group), *output_args(template, name)]
@@ -420,7 +473,8 @@ def wanted(cfg, watched=frozenset()):
         if not t.get("enabled", True):
             continue
         svcs = {sid: s for sid, s in (t.get("services") or {}).items() if s.get("enabled", True)}
-        if not svcs:
+        stations = stations_of(t)
+        if not svcs and not stations:
             continue                              # no channel ticked: leave the tuner free
         run = {}
         for sid, s in svcs.items():
@@ -433,6 +487,14 @@ def wanted(cfg, watched=frozenset()):
                 run[f"svc:{tid}:{sid}"] = service_cmd(t, sid, s["name"], None, tid)
                 if s.get("mediamtx") and template:
                     run[f"push:{tid}:{sid}"] = push_cmd(s["mcast"], template, s["name"])
+        for pid, ens, dsid, st in stations:
+            # a DAB station always goes to its own group; from there to "output" too
+            seen = st["mcast"].split(":")[0] in watched
+            push = template and (not t.get("on_demand") or st.get("mediamtx"))
+            if seen or push or not t.get("on_demand"):
+                run[f"dab:{tid}:{pid}:{dsid}"] = dab_cmd(t, pid, ens, dsid, st)
+                if push:
+                    run[f"push:{tid}:dab{pid}:{dsid}"] = push_cmd(st["mcast"], template, st["name"])
         if run:                                   # on demand and nobody watching: tuner free
             out[f"tuner:{tid}"] = tuner_cmd(t)
             out.update(run)
@@ -883,6 +945,9 @@ def write_channels(cfg, listing, alts):
         for sid, sv in sorted(svcs_of(t).items(), key=lambda x: int(x[0])):
             out.append({"name": sv["name"], "title": sv.get("title") or sv["name"], "group": sv["mcast"],
                         "section": t.get("title") or tid, "radio": False})
+        for pid, ens, dsid, st in stations_of(t):
+            out.append({"name": st["name"], "title": st.get("title") or st["name"], "group": st["mcast"],
+                        "section": ens.get("title") or f"DAB ({tid})", "radio": True})
     write_if_changed(os.path.join(STATE_DIR, "channels.json"), json.dumps(out, indent=1, ensure_ascii=False) + "\n")
 
 
@@ -1067,7 +1132,10 @@ def run_service():
                                  **(tp.state() if tp else idle),
                                  "services": {sid: {**(procs[f"svc:{tid}:{sid}"].state() if f"svc:{tid}:{sid}" in procs else idle),
                                                     "watched": sv.get("mcast", "").split(":")[0] in seen}
-                                              for sid, sv in (t.get("services") or {}).items()}}
+                                              for sid, sv in (t.get("services") or {}).items()},
+                                 "stations": {f"{pid}:{dsid}": {**(procs[f"dab:{tid}:{pid}:{dsid}"].state() if f"dab:{tid}:{pid}:{dsid}" in procs else idle),
+                                                                "watched": st.get("mcast", "").split(":")[0] in seen}
+                                              for pid, ens in (t.get("dab") or {}).items() for dsid, st in (ens.get("stations") or {}).items()}}
             si = Guide(tid).load_si() if t.get("epg", "dvb") != "off" else {}
             if si:
                 st["si"][tid] = {"bouquets": [{"id": int(b), "name": v["name"],
@@ -1140,9 +1208,17 @@ def scan(t, seconds=8, running=None):
     for s in a.get("services", []):
         comps = [pids[p] for p in s.get("pids", []) if p in pids]
         video = [codec(p.get("description", "")) for p in comps if p.get("video")]
+        if any(p.get("audio") and not p.get("pes") and p.get("bitrate", 0) > 1_500_000 for p in comps):
+            comps = [p for p in comps if not p.get("audio")]      # not real audio: see dab_pid below
+            comps_all = [pids[p] for p in s.get("pids", []) if p in pids]
+        else:
+            comps_all = comps
         audio = [codec(p.get("description", "")) + (f" ({p['language']})" if p.get("language") else "")
                  for p in comps if p.get("audio")]
+        # a satellite DAB feed: ETI in a ~2 Mb/s stream that claims to be audio but has no PES
+        dab = [p["id"] for p in comps_all if p.get("audio") and not p.get("pes") and p.get("bitrate", 0) > 1_500_000]
         out.append({"sid": s["id"], "name": s.get("name", ""), "provider": s.get("provider", ""),
+                    **({"dab_pid": dab[0]} if dab else {}),
                     "type": s.get("type-name", ""), "scrambled": bool(s.get("is-scrambled")),
                     "video": video, "audio": audio,
                     "teletext": any(codec(p.get("description", "")) == "teletext" for p in comps),
@@ -1182,12 +1258,32 @@ def main():
     g.add_argument("tuner")
     g.add_argument("--seconds", type=int, default=300)
     g.add_argument("-o", "--output", default=None)
+    d = sub.add_parser("dab-list", help="list the stations in a satellite DAB feed")
+    d.add_argument("tuner", nargs="?")
+    d.add_argument("--spec", help="tuner as JSON, for one that isn't saved yet")
+    d.add_argument("--pid", type=int, required=True)
     c = sub.add_parser("check")
     c.add_argument("--config", default=CONFIG)
     a = ap.parse_args()
 
     if a.cmd == "run":
         run_service()
+        return 0
+    if a.cmd == "dab-list":
+        import dab
+        try:
+            if a.spec:
+                t, running = json.loads(a.spec), False
+                t.setdefault("mcast", GROUP_BASE + "254:5000")
+            else:
+                cfg = check(load())
+                if a.tuner not in cfg.get("tuners", {}):
+                    raise RuntimeError(f"no tuner '{a.tuner}'")
+                t, running = cfg["tuners"][a.tuner], tuner_live(a.tuner)
+            src = mcast_in(t["mcast"]) if running else input_args(t)
+            print(json.dumps({"ok": True, **dab.list_stations(src, a.pid)}))
+        except (RuntimeError, ValueError, KeyError, OSError) as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}))
         return 0
     if a.cmd == "capture-guide":
         cfg = check(load())

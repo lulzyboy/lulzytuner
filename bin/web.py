@@ -238,19 +238,25 @@ class Handler(BaseHTTPRequestHandler):
             body = self.body_json()
             if path == "/api/tuners":
                 return self.save(body.get("config"))
-            if path == "/api/tuners/scan":
+            if path in ("/api/tuners/scan", "/api/tuners/dab-list"):
                 if body.get("spec"):
                     args = ["--spec", json.dumps(body["spec"])]
                 elif tunerlib.ID_RE.fullmatch(str(body.get("tuner", ""))):
                     args = [body["tuner"]]
                 else:
                     return self.send(400, {"error": "tuner or spec needed"})
+                if path.endswith("dab-list"):
+                    if not str(body.get("pid", "")).isdigit():
+                        return self.send(400, {"error": "pid needed"})
+                    args = ["dab-list", *args, "--pid", str(body["pid"])]
+                else:
+                    args = ["scan", *args, "--json"]
                 try:
-                    code, out = run([sys.executable, os.path.join(BIN, "tuners.py"), "scan", *args, "--json"], timeout=60)
+                    code, out = run([sys.executable, os.path.join(BIN, "tuners.py"), *args], timeout=90)
                     line = next(l for l in out.splitlines() if l.startswith('{"ok"'))
                     return self.send(200, json.loads(line))
                 except (subprocess.TimeoutExpired, ValueError, StopIteration):
-                    return self.send(200, {"ok": False, "error": "the scan didn't finish"})
+                    return self.send(200, {"ok": False, "error": "it didn't finish (no signal?)"})
             return self.send(404, {"error": "not found"})
         except Exception as e:
             return self.send(400, {"error": str(e)})

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.0
+
+- **DAB radio off satellite:** the DAB multiplexes sent to transmitters (ETI inside the
+  DVB stream; on 28.2°E 11426H: BBC National DAB, Digital One, Sound Digital, D1
+  Scotland) show up in a scan as "DAB feed". List its stations and tick them: each is a
+  radio channel (playlist, HTTP link, MediaMTX, Only when watched), audio passed through
+  untouched (MP2 / HE-AAC). Uses dablin and eti-tools' ts2na/na2ni, set up by install.sh.
+- Settings page: live status (refreshes by itself), and the bouquet/region lists fill in
+  as soon as the guide tuner has read them.
+- A lineup's guide tuner reads the guide without needing a channel ticked.
+
 ## 1.0.0
 
 First release on its own. It was Lulzycast's tuner part (Lulzycast 1.1); everything from
