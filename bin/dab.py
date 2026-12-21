@@ -6,12 +6,17 @@ inside an ordinary DVB stream (on 28.2E 11426H: BBC National DAB, Digital One, S
 Digital...). They look like a ~2.2 Mb/s "audio" stream with no audio in it. This takes
 one apart into its stations:
 
-  tuner's multicast -> tsp (keep the feed's PID) -> ts2na -> na2ni (ETI-NI)
-    -> dablin -u -s <station>  (the station's audio untouched: MP2 for DAB, HE-AAC/LATM for DAB+)
-    -> ffmpeg -c copy -> MPEG-TS radio channel on stdout
+  ensemble: tuner's multicast -> tsp (keep the feed's PID) -> ts2na -> na2ni
+            -> ETI-NI frames to a loopback multicast group, one per ensemble
+  station:  that group -> dablin -u -s <station>  (audio untouched: MP2 for DAB,
+            HE-AAC/LATM for DAB+) -> ffmpeg -c copy -> MPEG-TS radio channel on stdout
 
-  dab.py list <group> <pid>           the ensemble's stations, as JSON
-  dab.py play <group> <pid> <station id> <codec mp2|aac> <title> [ensemble]
+One ensemble process feeds all its stations, so the big tuner stream is read once,
+and if na2ni loses sync (it quits) it's restarted at once, the stations just hear a gap.
+
+  dab.py list <group> <pid>                                the ensemble's stations, as JSON
+  dab.py ensemble <tuner group> <pid> <offset> <eti group>
+  dab.py play <eti group> <station id> <codec mp2|aac> <title> [ensemble]
 
 ts2na/na2ni are from eti-tools (MPL-2.0) and dablin from Debian; install.sh sets them up.
 """
@@ -20,6 +25,8 @@ import os
 import re
 import shlex
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import time
@@ -29,6 +36,9 @@ DABLIN = os.environ.get("LULZYTUNER_DABLIN", "dablin")
 OFFSETS = (12, 0)          # where the ETI starts in each packet: 12 on the UK feeds, 0 elsewhere
 ANSI = re.compile(r"\x1b\[[0-9;]*m|\x1b\][^\x07]*\x07")
 LIVE = ["--realtime", "--initial-input-packets", "100"]
+ETI_NI = 6144               # bytes in an ETI-NI frame (one every 24 ms)
+RUNNING = True
+CHILDREN = []               # what to stop at once on SIGTERM, so blocked reads end
 
 
 def tool(name):
@@ -143,25 +153,105 @@ def list_stations(src, pid, seconds=12):
     raise RuntimeError("no DAB ensemble found in that stream" + (" (no signal?)" if not last or not last["ensemble"] else ""))
 
 
-def play(group, pid, sid, codec, title, ensemble="", offset=12):
-    """One station, as an MPEG-TS radio channel on stdout, until killed."""
-    src = ["-I", "ip", "--local-address", "127.0.0.1", "--reuse-port", "--buffer-size", "4194304", group]
+def _quit(*_):
+    global RUNNING
+    RUNNING = False
+    for p in CHILDREN:
+        if p.poll() is None:
+            p.terminate()
+
+
+def log(msg):
+    print(f"dab: {msg}", file=sys.stderr, flush=True)
+
+
+def mcast_rx(group):
+    host, port = group.rsplit(":", 1)
+    sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    sk.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sk.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+    sk.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+    sk.bind((host, int(port)))
+    sk.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton(host) + socket.inet_aton("127.0.0.1"))
+    sk.settimeout(1)
+    return sk
+
+
+def mcast_tx():
+    sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    sk.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton("127.0.0.1"))
+    sk.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, struct.pack("b", 1))
+    sk.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
+    return sk
+
+
+def ensemble(tuner_group, pid, offset, eti_group):
+    """Decode one feed to ETI-NI and send each frame to eti_group, until killed.
+    na2ni quits when it loses sync (bad packets): start it again straight away."""
+    signal.signal(signal.SIGTERM, _quit)
+    signal.signal(signal.SIGINT, _quit)
+    src = ["-I", "ip", "--local-address", "127.0.0.1", "--reuse-port", "--buffer-size", "8388608", tuner_group]
+    host, port = eti_group.rsplit(":", 1)
+    tx, dest, starts = mcast_tx(), (host, int(port)), 0
+    while RUNNING:
+        procs = pipeline(source(src, pid, offset), subprocess.PIPE, subprocess.DEVNULL)
+        CHILDREN[:] = procs
+        out, frames, t0 = procs[-1].stdout, 0, time.time()
+        starts += 1
+        try:
+            while RUNNING:
+                buf = out.read(ETI_NI)               # na2ni writes whole frames
+                if len(buf) < ETI_NI:
+                    break
+                tx.sendto(buf, dest)
+                frames += 1
+        except (OSError, ValueError):
+            pass
+        stop(procs)
+        if not RUNNING:
+            break
+        if starts == 1 or frames:
+            log(f"feed {pid}: lost sync after {frames} frames ({time.time() - t0:.0f} s), starting again")
+        time.sleep(0.5 if frames else 2)             # no frames at all: no signal yet, don't spin
+    return 0
+
+
+def play(eti_group, sid, codec, title, ensemble_name=""):
+    """One station, as an MPEG-TS radio channel on stdout, until killed. Reads its
+    ensemble's ETI-NI frames from eti_group; if dablin or ffmpeg stop, they're restarted."""
+    signal.signal(signal.SIGTERM, _quit)
+    signal.signal(signal.SIGINT, _quit)
     ff = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-analyzeduration", "2000000",
           "-f", "loas" if codec == "aac" else "mp3", "-i", "-", "-map", "0:a", "-c", "copy",
           "-f", "mpegts", "-mpegts_service_type", "digital_radio",
           # every audio frame out straight away: low-bitrate DAB+ would otherwise go in ~1 s clumps
           "-pes_payload_size", "0", "-flush_packets", "1",
-          "-metadata", f"service_name={title}", "-metadata", f"service_provider={ensemble or 'DAB'}", "-"]
-    stages = source(src, pid, offset) + [["stdbuf", "-o0", DABLIN, "-u", "-s", "0x" + sid], ff]
-    procs = pipeline(stages, sys.stdout.buffer, None)
-    signal.signal(signal.SIGTERM, lambda *_: (stop(procs), sys.exit(0)))
-    signal.signal(signal.SIGINT, lambda *_: (stop(procs), sys.exit(0)))
-    while all(p.poll() is None for p in procs):
-        time.sleep(1)
-    bad = [shlex.join(p.args[:1]) for p in procs if p.poll() is not None]
-    print(f"dab: {title}: {', '.join(bad)} stopped", file=sys.stderr, flush=True)
-    stop(procs)
-    return 1
+          "-metadata", f"service_name={title}", "-metadata", f"service_provider={ensemble_name or 'DAB'}", "-"]
+    rx = mcast_rx(eti_group)
+    out = sys.stdout.buffer
+    while RUNNING:
+        # stdbuf: dablin's output would otherwise sit in a 4 KB buffer (a second of DAB+)
+        dab = subprocess.Popen(["stdbuf", "-o0", DABLIN, "-u", "-s", "0x" + sid],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        ffp = subprocess.Popen(ff, stdin=dab.stdout, stdout=out, stderr=None)
+        dab.stdout.close()
+        CHILDREN[:] = [dab, ffp]
+        try:
+            while RUNNING and dab.poll() is None and ffp.poll() is None:
+                try:
+                    frame = rx.recv(65536)
+                except socket.timeout:
+                    continue
+                if len(frame) == ETI_NI:
+                    dab.stdin.write(frame)
+                    dab.stdin.flush()
+        except (BrokenPipeError, OSError):
+            pass
+        stop([dab, ffp])
+        if RUNNING:
+            log(f"{title}: dablin/ffmpeg stopped, starting again")
+            time.sleep(1)
+    return 0
 
 
 def main():
@@ -173,9 +263,10 @@ def main():
         except RuntimeError as e:
             print(json.dumps({"ok": False, "error": str(e)}))
         return 0
-    if a[:1] == ["play"] and len(a) >= 6:
-        return play(a[1], int(a[2]), a[3].lower().removeprefix("0x"), a[4], a[5], a[6] if len(a) > 6 else "",
-                    int(a[7]) if len(a) > 7 else 12)
+    if a[:1] == ["ensemble"] and len(a) == 5:
+        return ensemble(a[1], int(a[2]), int(a[3]), a[4])
+    if a[:1] == ["play"] and len(a) >= 5:
+        return play(a[1], a[2].lower().removeprefix("0x"), a[3], a[4], a[5] if len(a) > 5 else "")
     print(__doc__, file=sys.stderr)
     return 2
 

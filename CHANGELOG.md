@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.2
+
+- DAB radio: each multiplex is decoded once and shared by all its stations (it was
+  once per station, each reading the whole tuner stream), and when the decoder loses
+  sync it's back within a second; the stations just hear a short gap instead of
+  stopping. Stations stop promptly when they're no longer wanted.
+
 ## 1.1.1
 
 - DAB radio: stations no longer stutter. dablin's output is unbuffered (DAB+ stations

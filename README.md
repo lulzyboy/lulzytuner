@@ -271,9 +271,11 @@ three services, all restarted by systemd if they fall over:
 | `lulzytuner-http` | `bin/serve.py`: `/tv/<name>.ts`, `/playlist.m3u`, `/guide.xml` (port 8091) |
 | `lulzytuner-web` | `bin/web.py`: the settings page (port 8090) |
 
-`bin/dab.py` runs each DAB station: the tuner's multicast → `tsp` (just the feed's PID) →
-`ts2na -s 12` (ETI-NA out of the packets) → `na2ni` (ETI-NI) → `dablin -u -s <station>`
-(its audio untouched) → `ffmpeg -c copy` into an MPEG-TS radio service. `tuners.py
+`bin/dab.py ensemble` decodes each DAB feed once: the tuner's multicast → `tsp` (just the
+feed's PID) → `ts2na -s 12` (ETI-NA out of the packets) → `na2ni` (ETI-NI), frames sent to
+`239.30.<tuner>.<n>`; it restarts na2ni at once if it loses sync. `dab.py play` runs each
+station off that: `dablin -u -s <station>` (its audio untouched) → `ffmpeg -c copy` into an
+MPEG-TS radio service. `tuners.py
 dab-list <tuner> --pid <pid>` lists a feed's stations (it tries offsets 12 and 0). a scan
 spots a feed as a ~2 Mb/s "audio" stream with no PES in it.
 

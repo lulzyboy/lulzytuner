@@ -61,7 +61,8 @@ EPG_BORROW_SECONDS = {"dvb": 60, "freesat": 60, **{k: 45 for k in dvb_epg.OPENTV
 SI_PIDS = [dvb_epg.NIT_PID, dvb_epg.BAT_PID]      # NIT, SDT/BAT: the operator's channel list
 EPG_PIDS = {"dvb": [*SI_PIDS, 0x12], "freesat": [*SI_PIDS, 0x12, *dvb_epg.FREESAT_PIDS],
             **{k: [*SI_PIDS, 0x12, *p["titles"], *p["summaries"]] for k, p in dvb_epg.OPENTV.items()}}
-ALT_BASE = "239.29."       # lineup channels from another source: 239.29.<lineup>.<n>:5000
+ALT_BASE = "239.29."
+ETI_BASE = "239.30."       # DAB ensembles (ETI-NI frames): 239.30.<tuner>.<n>:5000       # lineup channels from another source: 239.29.<lineup>.<n>:5000
 LINEUP_PROVIDERS = {"sky_uk": "Sky UK (28.2°E)", "freeview": "Freeview"}
 EPG_MODES = ("dvb", "freesat", *dvb_epg.OPENTV, "off")
 LIVE = ["--realtime", "--initial-input-packets", "100"]   # live input: start at once, no big initial load
@@ -446,10 +447,22 @@ def service_cmd(t, sid, name, template, tid=""):
             "-P", "zap", str(sid), "--eit", *biss, *out]
 
 
+def eti_group(t, pid):
+    """Loopback group a tuner's DAB feed's ETI-NI frames go to: 239.30.<tuner>.<n>."""
+    n = sorted(int(p) for p in (t.get("dab") or {})).index(int(pid)) + 1
+    return f"{ETI_BASE}{t['mcast'].split(':')[0].rsplit('.', 1)[1]}.{n}:5000"
+
+
+def eti_cmd(t, pid, ens):
+    """A satellite DAB feed decoded once to ETI-NI, for all its stations (bin/dab.py)."""
+    return [sys.executable, os.path.join(BIN, "dab.py"), "ensemble", t["mcast"], str(pid),
+            str(ens.get("offset", 12)), eti_group(t, pid)]
+
+
 def dab_cmd(t, pid, ens, dsid, st):
-    """A DAB station off a satellite DAB feed (bin/dab.py), into its loopback group."""
-    play = [sys.executable, os.path.join(BIN, "dab.py"), "play", t["mcast"], str(pid), dsid, st["codec"],
-            st.get("title") or st["name"], ens.get("title", ""), str(ens.get("offset", 12))]
+    """A DAB station off its ensemble's ETI-NI group (bin/dab.py), into its loopback group."""
+    play = [sys.executable, os.path.join(BIN, "dab.py"), "play", eti_group(t, pid), dsid, st["codec"],
+            st.get("title") or st["name"], ens.get("title", "")]
     return ["tsp", *LIVE, "--buffer-size-mb", "1", "-I", "fork", shlex.join(play),
             "-O", "ip", "--packet-burst", "1", "--local-address", "127.0.0.1", "--ttl", "1", st["mcast"]]
 
@@ -492,6 +505,7 @@ def wanted(cfg, watched=frozenset()):
             seen = st["mcast"].split(":")[0] in watched
             push = template and (not t.get("on_demand") or st.get("mediamtx"))
             if seen or push or not t.get("on_demand"):
+                run[f"eti:{tid}:{pid}"] = eti_cmd(t, pid, ens)
                 run[f"dab:{tid}:{pid}:{dsid}"] = dab_cmd(t, pid, ens, dsid, st)
                 if push:
                     run[f"push:{tid}:dab{pid}:{dsid}"] = push_cmd(st["mcast"], template, st["name"])
