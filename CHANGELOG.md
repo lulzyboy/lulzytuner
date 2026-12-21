@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1
+
+- DAB radio: stations no longer stutter. dablin's output is unbuffered (DAB+ stations
+  were arriving in ~1 s clumps), every audio frame is sent straight away, and dablin
+  catches up after a network hiccup instead of falling further behind.
+
 ## 1.1.0
 
 - **DAB radio off satellite:** the DAB multiplexes sent to transmitters (ETI inside the

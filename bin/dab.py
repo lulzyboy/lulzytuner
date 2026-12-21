@@ -149,8 +149,10 @@ def play(group, pid, sid, codec, title, ensemble="", offset=12):
     ff = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-analyzeduration", "2000000",
           "-f", "loas" if codec == "aac" else "mp3", "-i", "-", "-map", "0:a", "-c", "copy",
           "-f", "mpegts", "-mpegts_service_type", "digital_radio",
+          # every audio frame out straight away: low-bitrate DAB+ would otherwise go in ~1 s clumps
+          "-pes_payload_size", "0", "-flush_packets", "1",
           "-metadata", f"service_name={title}", "-metadata", f"service_provider={ensemble or 'DAB'}", "-"]
-    stages = source(src, pid, offset) + [[DABLIN, "-I", "-u", "-s", "0x" + sid], ff]
+    stages = source(src, pid, offset) + [["stdbuf", "-o0", DABLIN, "-u", "-s", "0x" + sid], ff]
     procs = pipeline(stages, sys.stdout.buffer, None)
     signal.signal(signal.SIGTERM, lambda *_: (stop(procs), sys.exit(0)))
     signal.signal(signal.SIGINT, lambda *_: (stop(procs), sys.exit(0)))

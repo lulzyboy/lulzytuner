@@ -451,7 +451,7 @@ def dab_cmd(t, pid, ens, dsid, st):
     play = [sys.executable, os.path.join(BIN, "dab.py"), "play", t["mcast"], str(pid), dsid, st["codec"],
             st.get("title") or st["name"], ens.get("title", ""), str(ens.get("offset", 12))]
     return ["tsp", *LIVE, "--buffer-size-mb", "1", "-I", "fork", shlex.join(play),
-            "-O", "ip", "--packet-burst", "7", "--local-address", "127.0.0.1", "--ttl", "1", st["mcast"]]
+            "-O", "ip", "--packet-burst", "1", "--local-address", "127.0.0.1", "--ttl", "1", st["mcast"]]
 
 
 def push_cmd(group, template, name):
