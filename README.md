@@ -108,7 +108,8 @@ for channels you've got the rights to pass on.
 ### only when watched
 
 tick **Only when watched** on a tuner and it only tunes while one of its channels is
-actually being watched, then lets the tuner go a minute after the last viewer leaves.
+actually being watched, then lets the tuner go a few seconds after the last viewer leaves, so flicking through
+channels doesn't run the box out of tuners.
 handy when you've got more channels than tuners. the first viewer waits a few seconds
 while it tunes.
 

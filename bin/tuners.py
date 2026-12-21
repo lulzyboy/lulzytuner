@@ -40,7 +40,8 @@ STATE_DIR = os.environ.get("LULZYTUNER_STATE", "/var/lib/lulzytuner")
 RUN_DIR = os.environ.get("LULZYTUNER_RUN", "/run/lulzytuner")
 GROUP_BASE = "239.27.8."
 SVC_BASE = "239.28."       # each channel on 239.28.<tuner>.<n>:5000, for HTTP viewers
-IDLE_STOP = 60             # an on-demand channel stops this long after its last viewer
+IDLE_STOP = 5              # an on-demand channel stops this long after its last viewer: the box's
+                           # tuners are few, and someone flicking through channels needs them back
 DEFAULT_OUTPUT = "srt://127.0.0.1:8890?streamid=publish:{name}"
 DEFAULT_ALLOW = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
                  "100.64.0.0/10", "fc00::/7", "fe80::/10"]
@@ -1181,7 +1182,7 @@ def run_service():
                 last_status = s
             except OSError:
                 pass
-        time.sleep(2)
+        time.sleep(1)
     for p in procs.values():
         p.stop()
     for g in guides.values():

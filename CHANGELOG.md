@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.4
+
+- Only when watched: the tuner is let go about 5 seconds after the last viewer leaves
+  (was a minute), so flicking through channels doesn't run the box out of tuners.
+
 ## 1.1.3
 
 - The TV guide is read again from a tuner that's running only for DAB stations (it was

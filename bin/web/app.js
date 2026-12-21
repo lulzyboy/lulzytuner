@@ -313,7 +313,7 @@ function pageTuners() {
           lab("On", h("input", { type: "checkbox", checked: t.enabled !== false, onchange: (e) => { t.enabled = e.target.checked; touch(); } })),
           lab("Only when watched", h("input", { type: "checkbox", checked: !!t.on_demand,
             onchange: (e) => { if (e.target.checked) t.on_demand = true; else delete t.on_demand; touch(); draw(); } }),
-            "Tunes only while one of its channels is being watched (its HTTP link, or always for one you send to MediaMTX), and frees the tuner a minute after.")),
+            "Tunes only while one of its channels is being watched (its HTTP link, or always for one you send to MediaMTX), and frees the tuner a few seconds after.")),
         h("div", { class: "row", style: "margin:8px 0" }, scanBtn, scanOut,
           sc ? h("span", { class: "muted" }, ` ${sc.services.length} channels, ${(sc.bitrate / 1e6).toFixed(1)} Mb/s`) : null,
           h("button", { class: "b sm", style: "margin-left:auto", onclick: () => { delete cfg.tuners[tid]; touch(); draw(); } }, "Remove tuner")),
@@ -401,7 +401,7 @@ function pageTuners() {
             "Scrambled ones play with a BISS key or another source for them."),
           lab("Radio", h("input", { type: "checkbox", checked: ln.radio !== false, onchange: (e) => { if (e.target.checked) delete ln.radio; else ln.radio = false; touch(); } })),
           lab("Stream name prefix", inp(ln, "prefix", lid), `Channels are called ${ln.prefix || lid}_<number>, e.g. ${ln.prefix || lid}_101.`)),
-        h("p", { class: "muted" }, rows.length ? "Every channel tunes only while it's watched, and frees the tuner a minute after. " +
+        h("p", { class: "muted" }, rows.length ? "Every channel tunes only while it's watched, and frees the tuner a few seconds after. " +
           "The list follows the operator's: it's re-read with the guide, about every hour." :
           !ln.from ? "Pick the guide tuner." : !si ? "Waiting for the guide tuner's first read (save, then give it a few minutes)." : sky && !ln.region ? "Pick the bouquet and region, then Save." : "Save to build the list."),
         rows.length ? h("p", { class: "muted" }, `They're first in the playlist, in this order, as ${ln.prefix || lid}_<number> (e.g. ${tv((ln.prefix || lid) + "_101")}), ` +

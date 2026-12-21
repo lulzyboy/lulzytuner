@@ -7,7 +7,7 @@
 
 Watching a channel joins its loopback multicast group (239.28.x.y / 239.29.x.y); the
 tuner service sees that and starts the channel (and the tuner) if it isn't running, and
-stops it a minute after the last viewer. So the first viewer waits a few seconds.
+stops it a few seconds after the last viewer. So the first viewer waits a few seconds.
 
 Who may connect: tuners.json "http": {"bind", "port" (8091), "allow" (default: your
 local network), "public_base_url" (the address used in the playlist; default: whatever
