@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.3
+
+- The TV guide is read again from a tuner that's running only for DAB stations (it was
+  skipped, so e.g. a lineup's guide tuner with stations ticked never read the guide).
+
 ## 1.1.2
 
 - DAB radio: each multiplex is decoded once and shared by all its stations (it was

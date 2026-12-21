@@ -61,8 +61,8 @@ EPG_BORROW_SECONDS = {"dvb": 60, "freesat": 60, **{k: 45 for k in dvb_epg.OPENTV
 SI_PIDS = [dvb_epg.NIT_PID, dvb_epg.BAT_PID]      # NIT, SDT/BAT: the operator's channel list
 EPG_PIDS = {"dvb": [*SI_PIDS, 0x12], "freesat": [*SI_PIDS, 0x12, *dvb_epg.FREESAT_PIDS],
             **{k: [*SI_PIDS, 0x12, *p["titles"], *p["summaries"]] for k, p in dvb_epg.OPENTV.items()}}
-ALT_BASE = "239.29."
-ETI_BASE = "239.30."       # DAB ensembles (ETI-NI frames): 239.30.<tuner>.<n>:5000       # lineup channels from another source: 239.29.<lineup>.<n>:5000
+ALT_BASE = "239.29."       # lineup channels from another source: 239.29.<lineup>.<n>:5000
+ETI_BASE = "239.30."       # DAB ensembles (ETI-NI frames): 239.30.<tuner>.<n>:5000
 LINEUP_PROVIDERS = {"sky_uk": "Sky UK (28.2°E)", "freeview": "Freeview"}
 EPG_MODES = ("dvb", "freesat", *dvb_epg.OPENTV, "off")
 LIVE = ["--realtime", "--initial-input-packets", "100"]   # live input: start at once, no big initial load
@@ -623,7 +623,7 @@ class Guide:
         """users: {tuner id: tuner} of the running tuners that take their guide from this one."""
         mode = t.get("epg", "dvb")
         svcs = svcs_of(t)
-        own = running and bool(svcs)
+        own = running and bool(svcs or stations_of(t) or users)   # running for any reason: listen to it
         # not running: borrow a free tuner for a guide-only tuner, or an on-demand one
         # nobody's watching (its guide is wanted anyway); an always-on one that's still
         # starting just waits
