@@ -33,6 +33,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import dvb_epg  # noqa: E402
+import boxes as boxlib  # noqa: E402
 
 ETC = os.environ.get("LULZYTUNER_ETC", "/etc/lulzytuner")
 CONFIG = os.environ.get("LULZYTUNER_CONFIG", os.path.join(ETC, "tuners.json"))
@@ -64,6 +65,7 @@ EPG_PIDS = {"dvb": [*SI_PIDS, 0x12], "freesat": [*SI_PIDS, 0x12, *dvb_epg.FREESA
             **{k: [*SI_PIDS, 0x12, *p["titles"], *p["summaries"]] for k, p in dvb_epg.OPENTV.items()}}
 ALT_BASE = "239.29."       # lineup channels from another source: 239.29.<lineup>.<n>:5000
 ETI_BASE = "239.30."       # DAB ensembles (ETI-NI frames): 239.30.<tuner>.<n>:5000
+BOXES = boxlib.Boxes()
 LINEUP_PROVIDERS = {"sky_uk": "Sky UK (28.2°E)", "freeview": "Freeview"}
 EPG_MODES = ("dvb", "freesat", *dvb_epg.OPENTV, "off")
 LIVE = ["--realtime", "--initial-input-packets", "100"]   # live input: start at once, no big initial load
@@ -173,6 +175,24 @@ def check(cfg):
         raise ConfigError("http.public_base_url must be an http(s):// address, or empty")
     if settings(cfg, "web")["port"] == settings(cfg, "http")["port"]:
         raise ConfigError("the panel and the HTTP streams need different ports")
+    bx = cfg.get("boxes", {})
+    if not isinstance(bx, dict):
+        raise ConfigError("boxes must be an object of host -> settings")
+    for host, b in bx.items():
+        if not re.fullmatch(r"[a-z0-9.:\[\]-]{1,253}", host) or not isinstance(b, dict):
+            raise ConfigError(f"boxes: '{host}' must be the box's address (lowercase), with settings")
+        for k in ("max", "tuners"):
+            if b.get(k) is not None and (not isinstance(b[k], int) or isinstance(b[k], bool) or not 1 <= b[k] <= 32):
+                raise ConfigError(f"boxes/{host}: {k} must be a number 1-32")
+        if b.get("http_port") is not None and (not isinstance(b["http_port"], int) or not 1 <= b["http_port"] <= 65535):
+            raise ConfigError(f"boxes/{host}: http_port must be a port number")
+        ins = b.get("inputs") or {}
+        if not isinstance(ins, dict) or any(not k.isdigit() or not 1 <= int(k) <= 64 or not isinstance(v, str) or len(v) > 40
+                                            for k, v in ins.items()):
+            raise ConfigError(f"boxes/{host}: inputs must be input number -> satellite name (40 letters at most)")
+        w = b.get("wiring") or []
+        if not isinstance(w, list) or len(w) > 32 or any(x != "any" and (not isinstance(x, int) or isinstance(x, bool) or not 1 <= x <= 64) for x in w):
+            raise ConfigError(f"boxes/{host}: wiring must list, for each tuner, \"any\" or the input it's wired to")
     tuners = cfg.get("tuners", {})
     if not isinstance(tuners, dict):
         raise ConfigError("tuners must be an object of id -> tuner")
@@ -525,6 +545,47 @@ def wanted(cfg, watched=frozenset()):
     return out
 
 
+def fit(want, eff, procs, guides, now, waiting):
+    """Leave out the tuners (and their channels) the boxes can't carry right now: running
+    ones keep their tuner, then always-on tuners, then the ones somebody's waiting to
+    watch. A guide read that borrowed a tuner makes way. Returns {box: {(src, freq, pol)}}
+    of the tuners kept."""
+    tuners = eff.get("tuners", {})
+
+    def prio(k):
+        tid, p = k[6:], procs.get(k)
+        running = bool(p and p.p and p.p.poll() is None)
+        return (0 if running else 1 if not tuners[tid].get("on_demand") else 2, tid)
+    ours, asked = {}, {k[6:] for k in want if k.startswith("tuner:")}
+    for k in sorted([k for k in want if k.startswith("tuner:")], key=prio):
+        tid = k[6:]
+        b, tp = BOXES.get(tuners[tid], eff)
+        if not b:
+            continue
+        mine = ours.setdefault(b.host, set())
+        ok = tp[1:] in mine or BOXES.fits(b, mine | {tp[1:]}, eff)
+        if not ok:
+            for gid, g in guides.items():
+                if g.p and g.borrowed and g.tp and g.tp[0] == b.host:
+                    log(f"tuners: {gid}: guide read stopped, {tid} needs the tuner")
+                    g.stop()
+                    g.next = now + 60
+            ok = BOXES.fits(b, mine | {tp[1:]}, eff)
+        if ok:
+            mine.add(tp[1:])
+            if waiting.pop(tid, None):
+                log(f"tuners: {tid}: got a tuner on {b.host}")
+            continue
+        if tid not in waiting:
+            log(f"tuners: {tid}: no free tuner on {b.host} for it, waiting for one")
+        waiting[tid] = now
+        for key in [x for x in want if x.split(":")[1:2] == [tid]]:
+            del want[key]
+    for tid in [x for x in waiting if x not in asked]:
+        waiting.pop(tid)                           # nobody wants it any more
+    return ours
+
+
 # ------------------------------------------------------------------ service
 
 class Proc:
@@ -591,6 +652,7 @@ class Guide:
         self.p = None
         self.cap = None
         self.borrowed = False
+        self.tp = None                        # the transponder of a borrowed tuner
         self.next = time.time() + 15          # let the tuner settle first
         self.shared_seen = None
         self.status = {}
@@ -599,6 +661,11 @@ class Guide:
         return os.path.join(STATE_DIR, "tuner_epg", f"{self.tid}{kind}.json")
 
     def stop(self):
+        if self.tp:                               # the box can have its tuner back
+            b = BOXES.boxes.get(self.tp[0])
+            if b:
+                b.release(self.tp)
+            self.tp = None
         if self.p:
             try:                                  # the whole group: a borrowed capture's ffmpeg too
                 os.killpg(self.p.pid, signal.SIGTERM)
@@ -620,15 +687,18 @@ class Guide:
                 pass
             self.cap = None
 
-    def tick(self, now, t, running, users, cfg):
-        """users: {tuner id: tuner} of the running tuners that take their guide from this one."""
+    def tick(self, now, t, running, users, cfg, via=None, can_borrow=None):
+        """users: {tuner id: tuner} of the running tuners that take their guide from this one.
+        via: the group of another running tuner on the same transponder (listen to that).
+        can_borrow(t): is there a free tuner on the box for it right now."""
         mode = t.get("epg", "dvb")
         svcs = svcs_of(t)
-        own = running and bool(svcs or stations_of(t) or users)   # running for any reason: listen to it
-        # not running: borrow a free tuner for a guide-only tuner, or an on-demand one
+        live = t["mcast"] if running else via
+        own = bool(live) and bool(svcs or stations_of(t) or users)   # being received: listen to it
+        # not received: borrow a free tuner for a guide-only tuner, or an on-demand one
         # nobody's watching (its guide is wanted anyway); an always-on one that's still
         # starting just waits
-        idle = not running and (not svcs and bool(users) or svcs and t.get("on_demand"))
+        idle = not live and (not svcs and bool(users) or svcs and t.get("on_demand"))
         reads = mode != "off" and t.get("enabled", True) and (own or idle)
         if t.get("epg_from") and svcs and not self.p:
             self.from_shared(t, now)              # the source tuner has read its guide again
@@ -648,12 +718,19 @@ class Guide:
                 self.next = now + 300
             self.stop()
         elif now >= self.next:
+            # received: listen to its multicast; not: borrow a free tuner briefly, if there is one
+            self.borrowed = not live
+            if self.borrowed and can_borrow and not can_borrow(t):
+                if not self.status.get("waiting"):
+                    self.status = {**self.status, "waiting": True}
+                self.next = now + 5                    # cheap: it only asks what's known about the box
+                return
+            self.status.pop("waiting", None)
+            self.tp = boxlib.transponder(t) if self.borrowed else None
             fd, self.cap = tempfile.mkstemp(prefix=f"lulzytuner-epg-{self.tid}-", suffix=".ts")
             os.close(fd)
             pids = [str(p) for p in EPG_PIDS[mode]]
-            # running: listen to its multicast; not running: borrow a free tuner briefly
-            self.borrowed = not running
-            src = input_args(t) if self.borrowed else mcast_in(t["mcast"])
+            src = input_args(t) if self.borrowed else mcast_in(live)
             secs = EPG_BORROW_SECONDS[mode] if self.borrowed else EPG_SECONDS[mode]
             cmd = ["tsp", *LIVE, *src, "-P", "filter", *[a for p in pids for a in ("--pid", p)],
                    "-P", "until", "--seconds", str(secs), "-O", "file", self.cap]
@@ -740,14 +817,14 @@ class Guide:
             self.status["error"] = otv_err
         elif not got:
             if self.borrowed and os.path.getsize(self.cap) == 0:
-                self.status["error"] = "couldn't get a free tuner on the box (all busy?); trying again in 10 minutes"
+                self.status["error"] = "couldn't get a free tuner on the box (all busy?); trying again in 2 minutes"
             else:
                 self.status["error"] = ("nothing for the ticked channels in the guide data here" if sched or actual or otv
                                         else "no guide data on this multiplex (yet)")
         elif not tables:
             self.status["note"] = "decoding tables not installed: compressed text (e.g. Freeview HD) is left out"
         every = EPG_BORROW_EVERY if self.borrowed else EPG_EVERY
-        self.next = now + (every if got else 300 if not self.borrowed else 600)
+        self.next = now + (every if got else 300 if not self.borrowed else 120)
         log(f"tuners: {self.tid}: guide read{' (borrowed a tuner)' if self.borrowed else ''}, {got} events heard" +
             (f", for {', '.join(self.status['for'])}" if users else "") +
             "".join(f", {svcs[k]['name']} {n}" for k, n in counts.items()))
@@ -1066,6 +1143,7 @@ def run_service():
     signal.signal(signal.SIGINT, lambda *_: stopping.append(1))
     last_status = None
     seen = {}                                     # watched group -> last time it was joined
+    waiting = {}                                  # tuner id -> since when it's waited for a free tuner
     while not stopping:
         try:
             m = os.path.getmtime(CONFIG)
@@ -1109,10 +1187,18 @@ def run_service():
         for name, a in alts.items():
             if a["mcast"].split(":")[0] in seen:
                 want[f"alt:{name}"] = alt_cmd(a["url"], a["mcast"])
+        for t in eff.get("tuners", {}).values():
+            if t.get("enabled", True) and not t.get("lineup"):
+                BOXES.get(t, eff)                 # keep an eye on every box in use, for the settings page
+        ours = fit(want, eff, procs, guides, now, waiting)
         # tuners first, so the channels find their multiplex
         for key in sorted(set(procs) - set(want)) + [k for k in procs if k in want and procs[k].argv != want[k]]:
             log(f"tuners: stopping {key}")
             procs.pop(key).stop()
+            if key.startswith("tuner:") and key[6:] in eff.get("tuners", {}):
+                b, tp = BOXES.get(eff["tuners"][key[6:]], eff)
+                if b:
+                    b.release(tp)
         for key in sorted(want, key=lambda k: (not k.startswith("tuner:"), k)):
             if key not in procs:
                 procs[key] = Proc(key, want[key])
@@ -1121,6 +1207,28 @@ def run_service():
         tuners = eff.get("tuners", {})
         for tid in set(guides) - set(tuners):
             guides.pop(tid).stop()
+        borrowing = {}
+        for g in guides.values():
+            if g.p and g.borrowed and g.tp:
+                borrowing.setdefault(g.tp[0], set()).add(g.tp[1:])
+
+        def can_borrow(t):
+            b, tp = BOXES.get(t, eff)
+            if not b:
+                return True
+            mine = ours.get(b.host, set()) | borrowing.get(b.host, set())
+            if tp[1:] in mine or BOXES.fits(b, mine | {tp[1:]}, eff, sure=True):
+                borrowing.setdefault(b.host, set()).add(tp[1:])
+                return True
+            return False
+
+        def via(t):
+            tp = boxlib.transponder(t)
+            if tp:
+                for vid, vt in tuners.items():
+                    if up.get(vid) and boxlib.transponder(vt) == tp:
+                        return vt["mcast"]
+            return None
         up = {}
         for tid in tuners:
             tp = procs.get(f"tuner:{tid}")
@@ -1135,14 +1243,14 @@ def run_service():
                 # read is where the bouquets and regions to pick from come from
                 if ln.get("from") == tid and ln.get("enabled", True) and not any(u.get("lineup") == lid for u in users.values()):
                     users[f"lineup:{lid}"] = {"lineup": lid, "services": {}}
-            guides.setdefault(tid, Guide(tid)).tick(now, t, up[tid], users, eff)
+            guides.setdefault(tid, Guide(tid)).tick(now, t, up[tid], users, eff, via=via(t), can_borrow=can_borrow)
         st = {"updated": int(now), "tuners": {}, "lineups": {}, "si": {}}
         idle = {"running": False, "since": None, "restarts": 0}
         for tid, t in tuners.items():
             if t.get("lineup"):
                 continue
             tp = procs.get(f"tuner:{tid}")
-            st["tuners"][tid] = {"mcast": t.get("mcast"), "url": tuner_url(t),
+            st["tuners"][tid] = {"mcast": t.get("mcast"), "url": tuner_url(t), "waiting": tid in waiting,
                                  "epg": guides[tid].status if tid in guides else {},
                                  **(tp.state() if tp else idle),
                                  "services": {sid: {**(procs[f"svc:{tid}:{sid}"].state() if f"svc:{tid}:{sid}" in procs else idle),
@@ -1164,7 +1272,7 @@ def run_service():
                 e = {k: r[k] for k in ("number", "name", "title", "sid", "kind", "scrambled", "how", "playable")}
                 if r["name"] in by_name:
                     vid, sid, sv = by_name[r["name"]]
-                    e.update(watched=sv["mcast"].split(":")[0] in seen,
+                    e.update(watched=sv["mcast"].split(":")[0] in seen, waiting=vid in waiting,
                              running=bool(procs.get(f"svc:{vid}:{sid}") and procs[f"svc:{vid}:{sid}"].state()["running"]))
                 elif r["name"] in alts:
                     g = alts[r["name"]]["mcast"]
@@ -1172,6 +1280,16 @@ def run_service():
                              running=bool(procs.get(f"alt:{r['name']}") and procs[f"alt:{r['name']}"].state()["running"]))
                 out.append(e)
             st["lineups"][lid] = out
+        labels, inuse = {}, {h: set(v) for h, v in ours.items()}
+        for tid, t in tuners.items():
+            tp = boxlib.transponder(t)
+            if tp and (up.get(tid) or procs.get(f"tuner:{tid}")):
+                labels.setdefault(tp, set()).add(t.get("lineup") or tid)
+        for gid, g in guides.items():
+            if g.p and g.borrowed and g.tp:
+                labels.setdefault(g.tp, set()).add(f"{gid} guide")
+                inuse.setdefault(g.tp[0], set()).add(g.tp[1:])
+        st["boxes"] = BOXES.status(eff, inuse, labels)
         s = json.dumps(st, sort_keys=True)
         if s != last_status:
             try:

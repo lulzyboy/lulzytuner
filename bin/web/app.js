@@ -105,6 +105,7 @@ function pageTuners() {
       if (!run) return ["not saved yet", "warn"];
       if (run.running) return [run.watched ? "sending · watched" : "sending", "ok", run.since ? `for ${ago(run.since)}` + (run.restarts ? `, restarted ${run.restarts}×` : "") : ""];
       if (t.enabled === false) return ["tuner off", ""];
+      if (((ST.tuners || {})[tid] || {}).waiting) return ["waiting for a free tuner on the box", "warn"];
       if (t.on_demand) return ["waiting for a viewer", ""];
       return run.restarts ? [`stopped, retrying (${run.restarts}×)`, "bad", "sudo lulzytuner logs"] : ["starting…", "warn"];
     };
@@ -114,6 +115,8 @@ function pageTuners() {
       if (!ts) return ["not saved yet", "warn"];
       if (ts.running) return ["tuned", "ok", ts.since ? `for ${ago(ts.since)}` + (ts.restarts ? `, restarted ${ts.restarts}×` : "") : ""];
       if (t.enabled === false) return ["off", ""];
+      if (ts.waiting) return ["waiting for a free tuner on the box", "warn", "every tuner the box has (or lulzytuner may use) is busy"];
+      if ((ts.epg || {}).waiting) return ["guide: waiting for a free tuner", ""];
       const ticked = Object.values(t.services || {}).some((x) => x.enabled !== false);
       if (!ticked) return [(ts.epg || {}).borrowed ? "guide only" : "idle (no channels ticked)", ""];
       if (t.on_demand) return ["idle, waiting for a viewer", ""];
@@ -132,7 +135,9 @@ function pageTuners() {
     timer = setInterval(async () => {
       if (document.hidden) return;
       try {
+        const hadBoxes = JSON.stringify(Object.keys(ST.boxes || {}).map((k) => [k, (ST.boxes[k].tuners || []).length]));
         ST = await api("GET", "/api/status"); lives.forEach((f) => f());
+        if (JSON.stringify(Object.keys(ST.boxes || {}).map((k) => [k, (ST.boxes[k].tuners || []).length])) !== hadBoxes) drawBoxes();
         if (siSig() !== siSeen) { siSeen = siSig(); drawLineups(); }
       } catch { /* shown by api() */ }
     }, 4000);
@@ -154,6 +159,80 @@ function pageTuners() {
     const link = (u, text) => h("a", { href: u, target: "_blank", rel: "noreferrer" }, text || u);
     const list = h("div");
 
+    // ---------------- SAT>IP boxes: their tuners, satellites, how many lulzytuner may use
+    const boxesEl = h("div");
+    const urlBox = (u) => { try { const x = new URL(u); return /[?&]freq=/.test(x.search) ? x.hostname.toLowerCase() : ""; } catch { return ""; } };
+    const hostOf = (t) => t.type === "satip" ? String(t.host || "").toLowerCase() : t.type === "url" ? urlBox(t.url || "") : "";
+    const satName = (host, n) => ((((cfg.boxes || {})[host] || {}).inputs || {})[String(n)] || "").trim();
+    function satSel(host, tu) {
+      const names = Object.keys(((cfg.boxes || {})[host] || {}).inputs || {}).map(Number);
+      const cur = Number(tu.src || 1);
+      const opts = [...new Set([1, 2, 3, 4, ...names, cur])].sort((a, b) => a - b);
+      return h("select", { onchange: (e) => { tu.src = Number(e.target.value); touch(); } },
+        ...opts.map((n) => h("option", { value: n, selected: n === cur }, `input ${n}` + (satName(host, n) ? ` · ${satName(host, n)}` : ""))));
+    }
+    function boxCard(host) {
+      const bc = { ...((cfg.boxes || {})[host] || {}) };
+      const ins = { ...(bc.inputs || {}) };
+      const bs = () => (ST.boxes || {})[host] || {};
+      // only what's been set goes in the settings
+      const clean = () => {
+        if (Object.keys(ins).length) bc.inputs = { ...ins }; else delete bc.inputs;
+        if (Array.isArray(bc.wiring) && bc.wiring.every((x) => x === "any")) delete bc.wiring;
+        cfg.boxes = cfg.boxes || {};
+        if (Object.keys(bc).length) cfg.boxes[host] = bc; else delete cfg.boxes[host];
+        if (!Object.keys(cfg.boxes).length) delete cfg.boxes;
+        touch(); };
+      const n = bc.tuners || bs().detected || bs().count || 0;
+      const inpC = (obj, key, ph, o) => { const el = inp(obj, key, ph, o); el.addEventListener("input", clean); return el; };
+      const satip = Object.values(cfg.tuners).some((t) => t.type === "satip" && hostOf(t) === host);
+      const maxSel = h("select", { onchange: (e) => { if (e.target.value) bc.max = Number(e.target.value); else delete bc.max; clean(); } },
+        h("option", { value: "" }, n ? `all ${n}` : "all of them"),
+        ...Array.from({ length: Math.max(n, bc.max || 0) }, (_, i) => i + 1).filter((i) => !n || i < n || i === bc.max)
+          .map((i) => h("option", { value: i, selected: bc.max === i }, String(i))));
+      const used = Object.values(cfg.tuners).filter((t) => hostOf(t) === host).map((t) => Number((t.tuning || {}).src || new URLSearchParams((t.url || "").split("?")[1] || "").get("src") || 1));
+      const inNums = [...new Set([1, 2, 3, 4, ...Object.keys(ins).map(Number), ...used])].sort((a, b) => a - b);
+      const satRows = inNums.map((k) => h("label", { class: "f" }, `Input ${k}`, h("input", { type: "text", value: ins[k] || "", placeholder: k === 1 ? "e.g. 28.2°E" : "", style: "width:9em",
+        oninput: (e) => { const v = e.target.value.trim(); if (v) ins[k] = v; else delete ins[k]; clean(); },
+        onchange: () => draw() })));                  // left the field: the tuners' satellite lists show the name
+      const wiring = Array.from({ length: n }, (_, i) => (bc.wiring || [])[i] ?? "any");
+      const wireRows = wiring.map((w, i) => h("label", { class: "f" }, `Tuner ${i + 1}`,
+        h("select", { onchange: (e) => { wiring[i] = e.target.value === "any" ? "any" : Number(e.target.value); bc.wiring = [...wiring]; clean(); } },
+          h("option", { value: "any", selected: w === "any" }, "every satellite"),
+          ...inNums.map((k) => h("option", { value: k, selected: w === k }, `only input ${k}` + (ins[k] ? ` · ${ins[k]}` : ""))))));
+      const liveList = h("div");
+      const drawLive = () => {
+        const b = bs();
+        liveList.replaceChildren(...(b.tuners || []).map((x) => h("div", { style: "margin:2px 0" }, `Tuner ${x.n}: `,
+          h("span", { class: "badge " + (!x.known ? "" : x.in_use ? (x.ours ? "ok" : "warn") : "") },
+            !x.known ? "unknown" : !x.in_use ? "free" : x.ours ? `${x.tp} · ${x.ours}` : `${x.tp} · something else on your network`))));
+        return null;
+      };
+      lives.push(drawLive); drawLive();
+      return h("div", { class: "card" },
+        h("h3", {}, "Box ", host, " ", live(() => { const b = bs();
+          if (!b.count) return [b.kind ? b.kind : "asking the box…", ""];
+          return [`${b.kind ? b.kind + " · " : ""}${b.count} tuners · lulzytuner using ${b.using}` + (b.max ? ` (may use ${b.max})` : ""), "ok",
+            b.live ? "the box says what each tuner is doing" : "the box doesn't say what its tuners are doing: lulzytuner counts its own"]; })),
+        h("p", { class: "muted" }, "Viewers come first: the TV guide is read whenever a tuner is free, and stops if a viewer needs that tuner. " +
+          "A channel that can't get a tuner waits for one."),
+        h("div", { class: "grid" },
+          lab("lulzytuner may use", maxSel, "Keep some for other things on your network (lulzytuner also sees what they're using, on boxes that say)."),
+          lab("Tuners on the box", inpC(bc, "tuners", bs().detected ? String(bs().detected) : "?", { number: true, w: "5em" }),
+            bs().detected ? `It says ${bs().detected}; only fill this in if that's wrong.` : "Fill in if the box doesn't say."),
+          satip ? lab("Box web port", inpC(bc, "http_port", "8080", { number: true, w: "6em" }), "Where it tells lulzytuner how many tuners it has and what they're doing.") : null),
+        h("h4", {}, "Satellites"), h("p", { class: "muted" }, "Name what's on each input, so the tuners show it."),
+        h("div", { class: "grid" }, ...satRows),
+        n ? [h("h4", {}, "Which dish each tuner can see"),
+          h("p", { class: "muted" }, "If a tuner is only wired to one dish, say so: lulzytuner then only uses it for that satellite."),
+          h("div", { class: "grid" }, ...wireRows)] : null,
+        n ? [h("h4", {}, "Right now"), liveList] : null);
+    }
+    function drawBoxes() {
+      const hosts = [...new Set([...Object.values(cfg.tuners).filter((t) => t.enabled !== false).map(hostOf).filter(Boolean), ...Object.keys(ST.boxes || {})])].sort();
+      boxesEl.replaceChildren(...hosts.map(boxCard));
+    }
+
     function tuningFields(t) {
       if (t.type === "hdhomerun") return [
         lab("Box address", inp(t, "host", "192.168.1.60")),
@@ -170,7 +249,7 @@ function pageTuners() {
         lab("System", sel(tu, "msys", SYSTEMS, "dvbs2")),
         lab("Frequency (MHz)", inp(tu, "freq", sys.startsWith("dvbs") ? "11494" : "474", { number: true }))];
       if (sys.startsWith("dvbs")) f.push(
-        lab("Satellite input", inp(tu, "src", "1", { number: true }), "Which dish/LNB input on the box (DiSEqC position): usually 1."),
+        lab("Satellite", satSel(String(t.host || "").toLowerCase(), tu), "Which satellite (the box's input, src=). Name them in the box's settings above."),
         lab("Polarisation", sel(tu, "pol", [["h", "Horizontal"], ["v", "Vertical"], ["l", "Left"], ["r", "Right"]], "h")),
         lab("Symbol rate (kS/s)", inp(tu, "sr", "22000", { number: true })));
       if (sys.startsWith("dvbt")) f.push(lab("Bandwidth (MHz)", inp(tu, "bw", "8", { number: true })));
@@ -324,6 +403,7 @@ function pageTuners() {
       const g = ts && ts.epg;
       const guideOnly = !Object.values(t.services || {}).some((s) => s.enabled !== false);
       const users = Object.keys(cfg.tuners).filter((x) => cfg.tuners[x].epg_from === tid);
+      if (g && g.waiting) return "waiting for a free tuner on the box to read the guide (viewers come first)";
       if (!g || !g.at) {
         if (guideOnly && users.length) return `no channels ticked: borrows a free tuner on the box for about a minute every hour, for ${users.join(", ")}`;
         return "read every 15 minutes while the tuner's on";
@@ -429,7 +509,7 @@ function pageTuners() {
           } }, "Add a lineup"))));
     }
 
-    function draw() { lives = [() => drawOverall()]; list.replaceChildren(...Object.keys(cfg.tuners).sort().map(tunerCard)); drawLineups(); }
+    function draw() { lives = [() => drawOverall()]; drawBoxes(); list.replaceChildren(...Object.keys(cfg.tuners).sort().map(tunerCard)); drawLineups(); }
 
     const newId = h("input", { type: "text", placeholder: "e.g. astra_11494h", style: "width:14em" });
     const outIn = h("input", { type: "text", value: cfg.output || "", placeholder: r.output_default, style: "width:100%", disabled: !pushing(),
@@ -458,6 +538,7 @@ function pageTuners() {
           "For MediaMTX somewhere else use its address, e.g. srt://192.168.1.10:8890?streamid=publish:{name}. " +
           "Channels of a tuner set to Only when watched go there only if you tick it next to them."),
         outIn),
+      boxesEl,
       list,
       lineupBox,
       h("div", { class: "card" }, h("h3", {}, "Add a tuner"),

@@ -69,16 +69,16 @@ say "Installing to $PREFIX"
 B="$PREFIX/bin"; U=/etc/systemd/system
 fp() { (cat "$@" 2>/dev/null || true) | sha256sum; }
 fingerprints() {
-  echo "engine=$(fp "$B/tuners.py" "$B/dvb_epg.py" "$B/hdhr_legacy.py" "$B/dab.py" "$U/lulzytuner.service")"
-  echo "http=$(fp "$B/serve.py" "$B/tuners.py" "$B/dvb_epg.py" "$U/lulzytuner-http.service")"
-  echo "web=$(fp "$B/web.py" "$B/tuners.py" "$B/dvb_epg.py" "$B/web/index.html" "$B/web/app.js" "$B/web/app.css" "$PREFIX/VERSION" "$U/lulzytuner-web.service")"
+  echo "engine=$(fp "$B/tuners.py" "$B/dvb_epg.py" "$B/hdhr_legacy.py" "$B/dab.py" "$B/boxes.py" "$U/lulzytuner.service")"
+  echo "http=$(fp "$B/serve.py" "$B/tuners.py" "$B/boxes.py" "$B/dvb_epg.py" "$U/lulzytuner-http.service")"
+  echo "web=$(fp "$B/web.py" "$B/tuners.py" "$B/boxes.py" "$B/dvb_epg.py" "$B/web/index.html" "$B/web/app.js" "$B/web/app.css" "$PREFIX/VERSION" "$U/lulzytuner-web.service")"
 }
 declare -A before after
 while IFS='=' read -r k v; do before[$k]="$v"; done < <(fingerprints)
 install -d -m 755 "$B" "$B/web" /var/lib/lulzytuner
 install -d -m 700 "$ETC"
 install -m 755 "$SRC"/bin/tuners.py "$SRC"/bin/dvb_epg.py "$SRC"/bin/hdhr_legacy.py "$SRC"/bin/serve.py "$SRC"/bin/web.py \
-               "$SRC"/bin/dab.py "$SRC"/bin/lulzytuner "$B/"
+               "$SRC"/bin/dab.py "$SRC"/bin/boxes.py "$SRC"/bin/lulzytuner "$B/"
 install -m 644 "$SRC"/bin/web/index.html "$SRC"/bin/web/app.js "$SRC"/bin/web/app.css "$B/web/"
 install -m 644 "$SRC/README.md" "$SRC/VERSION" "$SRC/LICENSE" "$PREFIX/"
 ln -sf "$B/lulzytuner" /usr/local/bin/lulzytuner

@@ -68,7 +68,8 @@ only the parts that changed restart.
 1. **Add a tuner**: give it a name like `astra_11494h` or `bbc_mux`. one tuner = one multiplex
 2. pick the **Type** and fill in the box's address and the multiplex's details:
    - **SAT>IP, satellite**: frequency in MHz (e.g. 11494), polarisation, symbol rate (e.g. 22000),
-     DVB-S or DVB-S2. "Satellite input" is which dish the box should use, usually 1.
+     DVB-S or DVB-S2. "Satellite" is which of the box's inputs (dishes) to use, usually
+     input 1; name them in the box's settings (below) and the list shows the names.
      look the transponder up on a site like lyngsat or kingofsat
    - **SAT>IP, DVB-T/C**: frequency in MHz (e.g. 474), bandwidth (DVB-T, usually 8) or symbol
      rate and modulation (DVB-C: ask your cable company or look in your TV's channel list)
@@ -87,6 +88,26 @@ only the parts that changed restart.
 
 you can tick and untick channels whenever. only the ones you changed start or stop, the
 rest carry on. untick every channel on a tuner and it lets go of the tuner on the box.
+
+### the box's tuners
+
+once you've set up a tuner on a SAT>IP box, the box gets its own card at the top of the
+page. lulzytuner asks the box how many tuners it has, and boxes running minisatip also say
+what each one's doing right now, other things on your network included. the card shows it
+live, and lets you set:
+
+- **lulzytuner may use**: e.g. 3 of the box's 4, to keep one for something else
+- **Satellites**: a name for each input, e.g. input 1 28.2°E, input 2 19.2°E, input 3
+  13°E, input 4 9°E. the tuners' **Satellite** list then shows them
+- **Which dish each tuner can see**: if a tuner's only wired to one dish (say tuner 2 only
+  gets 19.2°E), say so, and lulzytuner only uses it for that satellite
+
+lulzytuner then never asks the box for more than it can do. viewers come first: the TV
+guide is read whenever a tuner's free, and stops if a viewer needs that tuner. a channel
+that can't get a tuner says **waiting for a free tuner on the box** and starts as soon
+as one's free (someone stops watching, or the guide finishes). channels on the same
+transponder share a tuner, and so does the guide if someone's watching a channel on its
+transponder.
 
 ## watching
 
@@ -199,9 +220,12 @@ guides are on one transponder each. so:
 2. on your other tuners set **Guide from another tuner** to `astra_guide`
 3. **Save**
 
-the guide tuner doesn't keep a tuner for itself. about once an hour it borrows a free
-tuner on the box for under a minute, reads the guide and lets it go. if every tuner's in
-use at that moment it says so and tries again 10 minutes later. your channels get the week
+the guide tuner doesn't keep a tuner for itself (so don't tick a channel on it: that
+would hold a tuner all the time). about once an hour it borrows a free tuner on the box
+for under a minute, reads the guide and lets it go. if every tuner's busy it waits until
+one's free, and if a viewer needs the tuner while it's reading, the viewer gets it and the
+guide tries again a minute later. if someone's watching a channel on the guide's
+transponder it just listens in. your channels get the week
 from the guide tuner, with their own transponder's now/next on top (always the freshest).
 
 ## duplicate operator guide (a whole Sky or Freeview lineup)
@@ -271,6 +295,14 @@ three services, all restarted by systemd if they fall over:
 | `lulzytuner` | `bin/tuners.py run`: the tuners, channels and guides |
 | `lulzytuner-http` | `bin/serve.py`: `/tv/<name>.ts`, `/playlist.m3u`, `/guide.xml` (port 8091) |
 | `lulzytuner-web` | `bin/web.py`: the settings page (port 8090) |
+
+`bin/boxes.py` keeps track of each SAT>IP box: its tuner count from `desc.xml`
+(`X_SATIPCAP`, e.g. `DVBS2-4`), and on minisatip what every tuner is doing from
+`state.json` (every 2 s). before starting a tuner the engine checks the box can take it:
+already-running tuners first, then always-on ones, then viewers, with a matching of
+transponders to tuners that can see their satellite (the "dish per tuner" wiring) and the
+"may use" cap; a borrowed guide read is stopped to make room. settings: `"boxes": {"<host>":
+{"max", "tuners", "http_port", "inputs", "wiring"}}`.
 
 `bin/dab.py ensemble` decodes each DAB feed once: the tuner's multicast → `tsp` (just the
 feed's PID) → `ts2na -s 12` (ETI-NA out of the packets) → `na2ni` (ETI-NI), frames sent to

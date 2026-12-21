@@ -1,7 +1,16 @@
 # Changelog
 
-## 1.1.4
+## 1.2.0
 
+- **The box's tuners**: lulzytuner knows how many tuners each SAT>IP box has (it asks the
+  box) and, on minisatip boxes, what every one is doing, other devices' use included. A
+  card per box shows it live. Set how many lulzytuner may use, name the satellites on the
+  inputs (28.2°E, 19.2°E...), and say which dish each tuner is wired to if it isn't every
+  one. The tuners' "Satellite" is now picked from those names.
+- Viewers come first: a channel that can't get a tuner waits for one ("waiting for a free
+  tuner on the box") instead of failing, and a guide read using a borrowed tuner stops to
+  make room. The guide is read whenever a tuner's free (retried every few seconds while
+  none is), and listens in when someone's already watching its transponder.
 - Only when watched: the tuner is let go about 5 seconds after the last viewer leaves
   (was a minute), so flicking through channels doesn't run the box out of tuners.
 
